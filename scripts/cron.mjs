@@ -23,6 +23,9 @@ const base = (process.env.WATCHDOG_URL ?? process.env.PUBLIC_APP_URL ?? 'http://
 const every = Number(process.env.WATCHDOG_INTERVAL_SECONDS ?? 60) * 1000;
 const complianceHour = Number(process.env.COMPLIANCE_RUN_HOUR ?? 6);
 
+// Server text goes to the log on one line with control characters stripped, so a response can't forge log lines.
+const oneLine = (v) => String(v).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 400);
+
 async function call(path) {
   const started = Date.now();
   try {
@@ -32,10 +35,10 @@ async function call(path) {
       body: '{}',
     });
     const text = await r.text();
-    console.log(new Date().toISOString(), path, r.status, `${Date.now() - started}ms`, text.slice(0, 400));
+    console.log(new Date().toISOString(), path, r.status, `${Date.now() - started}ms`, oneLine(text));
     return r.ok;
   } catch (e) {
-    console.error(new Date().toISOString(), path, 'call failed:', e instanceof Error ? e.message : e);
+    console.error(new Date().toISOString(), path, 'call failed:', oneLine(e instanceof Error ? e.message : e));
     return false;
   }
 }
