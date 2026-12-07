@@ -5,7 +5,7 @@ import { invalid, notFound } from '../errors';
 import { audit } from '../http';
 
 const FARM_PUBLIC = `f.id, f.owner_id, f.name, f.tagline, f.description, f.address, f.service_radius_miles, f.operating_hours, f.pickup_instructions,
-  f.usda_inspection_number, app.farm_meat_verified(f.id) as meat_verified, (f.can_sell_produce and f.suspended_at is null) as can_sell_produce,
+  f.usda_inspection_number, f.inspection_verified_at is not null and coalesce(f.usda_inspection_number,'') <> '' as meat_verified,
   f.fsma_attested_at is not null as fsma_compliant, f.cold_storage_attested_at is not null as cold_storage, f.wps_attested_at is not null as wps_attested,
   f.supports_express, f.supports_batch, f.supports_hybrid_pick, f.payout_commission_rate, f.is_active, ${geoJson('f.location')} as location`;
 
@@ -24,14 +24,13 @@ export async function discover(userId: string, q: { lat: number; lng: number; ra
       c,
       `select ${FARM_PUBLIC}, r.distance_miles
          from app.farms_within_radius($1, $2, $3, $4::item_category, $5::fulfillment_mode) r join farms f on f.id = r.farm_id
-        where f.suspended_at is null
         order by r.distance_miles`,
       [q.lat, q.lng, q.radius_miles, q.category ?? null, q.mode ?? null],
     );
     const items = await many<InventoryItem>(c, `select * from inventory_items where farm_id = any($1::uuid[]) and is_available and archived_at is null and stock_quantity > 0 order by name`, [rows.map((r) => r.id)]);
     const ratings = await many<{ target_id: string; avg: number; n: number }>(c, `select target_id, round(avg(rating)::numeric, 1) as avg, count(*)::int n from reviews where target_type = 'farm' and target_id = any($1::uuid[]) group by target_id`, [rows.map((r) => r.id)]);
     return rows.map((f) => {
-      const its = items.filter((i) => i.farm_id === f.id && (i.category === 'meat' ? f.meat_verified : f.can_sell_produce));
+      const its = items.filter((i) => i.farm_id === f.id && (i.category !== 'meat' || f.meat_verified));
       const rating = ratings.find((r) => r.target_id === f.id);
       return {
         ...f,
@@ -60,7 +59,7 @@ export async function farmDetail(userId: string, farmId: string, origin?: GeoPoi
       `select * from inventory_items where farm_id = $1 and archived_at is null ${isOwner ? '' : 'and is_available'} order by category, name`,
       [farmId],
     );
-    return { ...f, badges: badges(f as never), items: isOwner ? items : items.filter((i) => i.category === 'meat' ? f.meat_verified : f.can_sell_produce !== false), is_owner: isOwner };
+    return { ...f, badges: badges(f as never), items: isOwner ? items : items.filter((i) => i.category !== 'meat' || f.meat_verified), is_owner: isOwner };
   });
 }
 

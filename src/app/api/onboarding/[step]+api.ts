@@ -2,7 +2,6 @@ import { notFound } from '@/server/errors';
 import { route, z, zId } from '@/server/http';
 import { farm, zFix, zPoint } from '@/server/schemas';
 import * as ob from '@/server/services/onboarding';
-import { submitDriverDocs } from '@/server/services/admin-console';
 
 const returnPath = z.object({ return_path: z.string().regex(/^\/[A-Za-z0-9/_-]*$/).default('/') });
 
@@ -20,7 +19,7 @@ const steps: Record<string, ReturnType<typeof route<any, any>>> = {
   farm: route({ roles: ['farmer'], body: farm.extend({ farm_id: zId.optional() }) }, ({ ctx, body }) => { const { farm_id, ...f } = body; return ob.upsertFarm(ctx.userId, f, farm_id); }),
   attest: route({ roles: ['farmer'], body: z.object({ farm_id: zId, fsma: z.boolean().optional(), cold_storage: z.boolean().optional(), wps: z.boolean().optional() }) },
     ({ ctx, body, ip }) => ob.attestFarm(ctx.userId, body.farm_id, body, ip)),
-  'compliance-doc': route({ roles: ['farmer'], body: z.object({ farm_id: zId, doc_type: z.enum(['usda_grant_of_inspection', 'state_meat_inspection', 'fsma_attestation', 'wps_attestation', 'cold_storage', 'liability_insurance', 'other']), upload_id: zId, inspection_number: z.string().trim().max(60).nullish(), expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish() }) },
+  'compliance-doc': route({ roles: ['farmer'], body: z.object({ farm_id: zId, doc_type: z.enum(['usda_grant_of_inspection', 'state_meat_inspection', 'fsma_attestation', 'cold_storage', 'liability_insurance', 'other']), upload_id: zId, inspection_number: z.string().trim().max(60).nullish(), expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish() }) },
     ({ ctx, body, ip }) => ob.submitComplianceDoc(ctx.userId, body.farm_id, body, ip)),
   vin: route({ roles: ['gig_worker'], limit: 'auth', body: z.object({ vin: z.string().trim().min(11).max(25) }) },
     ({ ctx, body, ip }) => ob.verifyVehicle(ctx.userId, body.vin, ip)),
@@ -39,9 +38,6 @@ const steps: Record<string, ReturnType<typeof route<any, any>>> = {
   'worker-profile': route({ roles: ['gig_worker'], body: z.object({ vehicle_type: z.enum(['sedan', 'suv', 'pickup_truck', 'refrigerated_van']), vehicle_description: z.string().max(120).nullish(), license_last4: z.string().regex(/^[A-Za-z0-9]{4}$/).nullish() }) },
     ({ ctx, body }) => ob.saveWorkerProfile(ctx.userId, body)),
   'contractor-agreement': route({ roles: ['gig_worker'] }, ({ ctx, ip }) => ob.acceptContractorAgreement(ctx.userId, ip)),
-  'driver-docs': route({ roles: ['gig_worker'], body: z.object({ insurance_policy_number: z.string().trim().min(3).max(60), insurance_expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      insurance_upload_id: zId, license_expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), license_upload_id: zId }) },
-    ({ ctx, body }) => submitDriverDocs(ctx.userId, body)),
   cooler: route({ roles: ['gig_worker'], body: z.object({ upload_id: zId }) }, ({ ctx, body }) => ob.submitCoolerVerification(ctx.userId, body.upload_id)),
   'farm-labor': route({ roles: ['gig_worker'] }, ({ ctx }) => ob.requestFarmLabor(ctx.userId)),
   online: route({ roles: ['gig_worker'], body: z.object({ online: z.boolean(), location: zFix.partial({ accuracy_m: true }).optional() }) },

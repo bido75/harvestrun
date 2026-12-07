@@ -2,7 +2,7 @@
 import { asService, many, one, type Db } from '../db';
 import { sendPush, sendSms } from '../providers/messaging';
 
-const URGENT = new Set(['order_ready', 'shift_posted', 'cold_chain_alert', 'clock_event', 'driver_eta', 'order_claimed', 'new_order', 'substitution', 'safety_sos', 'redispatch', 'prep_delay', 'shift_urgent', 'selfie_required', 'compliance_expiring', 'compliance_revoked']);
+const URGENT = new Set(['order_ready', 'shift_posted', 'cold_chain_alert', 'clock_event', 'driver_eta', 'order_claimed', 'new_order', 'substitution', 'safety_sos', 'redispatch', 'prep_delay', 'shift_urgent', 'selfie_required']);
 
 export async function notify(c: Db, userId: string, kind: string, title: string, body: string, data: object = {}) {
   const n = await one<{ id: string }>(

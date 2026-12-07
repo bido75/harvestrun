@@ -28,8 +28,8 @@ const MAX_GPS_ACCURACY_M = 100;
 const SHIFT_COLS = `s.*, f.name as farm_name, f.address as farm_address, ${geoJson('f.location')} as farm_location, w.full_name as worker_name`;
 
 async function ownFarm(c: Db, userId: string, farmId: string) {
-  const f = await one<{ owner_id: string; wps_attested_at: string | null; onboarding_status: string; name: string; can_post_labor_shifts: boolean; suspended_at: string | null; location: { lat: number; lng: number } }>(c,
-    `select owner_id, wps_attested_at, onboarding_status, name, can_post_labor_shifts, suspended_at, ${geoJson('location')} as location from farms where id = $1`, [farmId]);
+  const f = await one<{ owner_id: string; wps_attested_at: string | null; onboarding_status: string; name: string; location: { lat: number; lng: number } }>(c,
+    `select owner_id, wps_attested_at, onboarding_status, name, ${geoJson('location')} as location from farms where id = $1`, [farmId]);
   if (!f) throw notFound('Farm');
   if (f.owner_id !== userId) throw forbidden('Only the farm owner can manage its shifts');
   return f;
@@ -49,7 +49,6 @@ export async function createShift(userId: string, farmId: string, i: ShiftInput,
     const f = await ownFarm(c, userId, farmId);
     if (!f.wps_attested_at) throw invalid('Attest to the EPA Worker Protection Standard in Compliance before posting shifts');
     if (f.onboarding_status !== 'approved') throw invalid('Your farm must pass compliance review before posting shifts');
-    if (!f.can_post_labor_shifts || f.suspended_at) throw invalid('Posting labor shifts is paused for this farm. Check Compliance for the document HarvestRun needs.');
     const s = await one<{ id: string }>(c,
       `insert into farm_shifts (farm_id, title, description, task_type, pay_type, rate_cents, estimated_hours, estimated_crates, requires_cooler_vehicle,
          requires_heavy_lifting, wps_confirmed, water_shade_confirmed, start_time, end_time)

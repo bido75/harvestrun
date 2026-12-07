@@ -3,7 +3,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z, ZodError, type ZodType } from 'zod';
 import type { UserRole } from '@/domain/types';
-import { permissionsFor, STEP_UP_PERMISSIONS, stepUpFresh, type AdminPermission } from '@/domain/admin';
 import { GuardrailError } from '@/domain/guardrails';
 import { assertRole, authenticate, type AuthContext } from './auth';
 import { asService, one, type Db } from './db';
@@ -50,11 +49,7 @@ export interface Handler<B, Q> {
   query: Q;
   ctx: AuthContext;
   ip: string;
-  /** Present on routes guarded with `admin:`: the caller's sub-roles and permissions. */
-  admin: AdminInfo;
 }
-
-export interface AdminInfo { subRoles: string[]; permissions: Set<AdminPermission>; stepUpAt: Date | null }
 
 interface Options<B, Q> {
   /** Roles allowed (admin always passes). Omit for any signed-in user; `public: true` for no auth. */
@@ -68,10 +63,6 @@ interface Options<B, Q> {
   status?: number;
   /** Leave the request body unread (binary uploads, webhooks that verify the raw payload). */
   raw?: boolean;
-  /** Admin console permission (RBAC by sub-role). Implies the 'admin' role; step-up is enforced for sensitive permissions. */
-  admin?: AdminPermission;
-  /** Force (or waive) step-up for this route regardless of the permission's default. */
-  stepUp?: boolean;
 }
 
 export function route<B = undefined, Q = undefined>(
@@ -89,7 +80,6 @@ export function route<B = undefined, Q = undefined>(
       if (!opts.public && !ctx) throw unauthorized();
       if (ctx && opts.roles) assertRole(ctx, opts.roles);
       userId = ctx?.userId;
-      const admin = ctx && opts.admin ? await authorizeAdmin(ctx, opts.admin, opts.stepUp) : (undefined as unknown as AdminInfo);
       rateLimit(opts.limit ?? (request.method === 'GET' ? 'read' : 'mutation'), userId ?? ip);
 
       const rawBody = opts.raw || request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.text();
@@ -106,7 +96,7 @@ export function route<B = undefined, Q = undefined>(
         ? opts.query.parse(Object.fromEntries(new URL(request.url).searchParams))
         : (undefined as Q);
 
-      const run = () => fn({ request, params, body, query, ctx: ctx!, ip, admin });
+      const run = () => fn({ request, params, body, query, ctx: ctx!, ip });
       const key = request.headers.get('idempotency-key');
       if (opts.idempotent === 'required' && !key) throw new HttpError(400, 'Idempotency-Key header is required', 'idempotency_required');
       const data = opts.idempotent && key && ctx ? await idempotent(ctx.userId, key, new URL(request.url).pathname, rawBody ?? '', run) : await run();
@@ -137,24 +127,6 @@ export function errorResponse(e: unknown, meta: { requestId: string; request: Re
     ms: Date.now() - meta.started, userId: meta.userId, error: status >= 500 ? String((e as Error)?.stack ?? e) : body.error.message,
   });
   return Response.json(body, { status, headers: { 'x-request-id': meta.requestId } });
-}
-
-/** Admin console RBAC: needs the 'admin' role, a sub-role that grants the permission, and (for sensitive actions) a fresh step-up. */
-export async function authorizeAdmin(ctx: AuthContext, permission: AdminPermission, stepUp?: boolean): Promise<AdminInfo> {
-  if (!ctx.roles.has('admin')) throw new HttpError(403, 'This needs a HarvestRun admin account', 'forbidden');
-  const row = await asService((c) => one<{ sub_roles: string[]; step_up_at: Date | null }>(c,
-    `select coalesce((select array_agg(sub_role order by sub_role) from admin_roles where user_id = $1), '{}') as sub_roles,
-            (select step_up_at from sessions where id = $2) as step_up_at`, [ctx.userId, ctx.sessionId]));
-  const subRoles = row?.sub_roles ?? [];
-  const permissions = permissionsFor(subRoles);
-  if (!permissions.has(permission)) {
-    throw new HttpError(403, subRoles.length ? `Your admin role (${subRoles.join(', ').replace(/_/g, ' ')}) cannot do this` : 'Ask a super admin to assign you an admin role', 'admin_forbidden', { permission });
-  }
-  const needsStepUp = stepUp ?? STEP_UP_PERMISSIONS.has(permission);
-  if (needsStepUp && !stepUpFresh(row?.step_up_at ?? null)) {
-    throw new HttpError(403, 'Confirm it is you: re-enter your password or a one-time code to continue', 'step_up_required', { permission });
-  }
-  return { subRoles, permissions, stepUpAt: row?.step_up_at ?? null };
 }
 
 async function idempotent(userId: string, key: string, path: string, raw: string, run: () => Promise<unknown> | unknown) {

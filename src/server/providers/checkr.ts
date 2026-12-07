@@ -16,7 +16,7 @@ function requireKey() {
   return env.checkr.apiKey;
 }
 
-async function checkr<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: Record<string, unknown>): Promise<T> {
+async function checkr<T>(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>): Promise<T> {
   const key = requireKey();
   const res = await fetch(`${env.checkr.baseUrl}${path}`, {
     method,
@@ -54,27 +54,6 @@ export function createInvitation(candidateId: string) {
 
 export const getInvitation = (id: string) => checkr<Invitation>('GET', `/invitations/${encodeURIComponent(id)}`);
 export const getReport = (id: string) => checkr<Report>('GET', `/reports/${encodeURIComponent(id)}`);
-
-// FCRA adverse action (Checkr sends the pre-adverse notice, waits, then sends the post-adverse notice).
-export interface AdverseItem { id: string; text: string }
-export interface AdverseAction { id: string; status: string; report_id: string; post_notice_scheduled_at: string | null; post_notice_ready_at?: string | null; adverse_items?: AdverseItem[] }
-
-export async function listAdverseItems(reportId: string): Promise<AdverseItem[]> {
-  const r = await checkr<{ data?: AdverseItem[] } | AdverseItem[]>('GET', `/reports/${encodeURIComponent(reportId)}/adverse_items`);
-  return Array.isArray(r) ? r : r?.data ?? [];
-}
-
-/** Pre-adverse action. The report must be "consider" with no open adverse action. */
-export function createAdverseAction(reportId: string, adverseItemIds: string[], postNoticeAt: Date) {
-  return checkr<AdverseAction>('POST', `/reports/${encodeURIComponent(reportId)}/adverse_actions`, {
-    adverse_item_ids: adverseItemIds,
-    post_notice_scheduled_at: postNoticeAt.toISOString(),
-  });
-}
-
-export const getAdverseAction = (id: string) => checkr<AdverseAction>('GET', `/adverse_actions/${encodeURIComponent(id)}`);
-/** Cancel a pending adverse action (the candidate is being engaged after all). */
-export const cancelAdverseAction = (id: string) => checkr<AdverseAction>('DELETE', `/adverse_actions/${encodeURIComponent(id)}`);
 
 /** X-Checkr-Signature: hex HMAC-SHA256 of the raw body keyed with the secret API key (a "sha256=" prefix is tolerated). */
 export function verifySignature(rawBody: string, header: string | null): boolean {

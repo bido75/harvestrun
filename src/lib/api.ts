@@ -93,7 +93,5 @@ export const api = {
     return r.id;
   },
   /** URL for an <Image> source; the token rides in the query because images can't send headers. */
-  /** Same idea for links that download (admin claim packets). */
-  authedUrl: (path: string) => `${API_BASE}${path}${path.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(access ?? '')}`,
   fileUrl: (id: string) => `${API_BASE}/api/uploads/${id}?access_token=${encodeURIComponent(access ?? '')}`,
 };
