@@ -66,7 +66,7 @@ export default function SignIn() {
                 {mode === 'reset' ? <Field label="New password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="new-password" /> : null}
               </>
             ) : null}
-            {devCode ? <Notice tone="amber">Development mode: your code is {devCode} (emails are off until RESEND_API_KEY is set).</Notice> : null}
+            {devCode ? <Notice tone="amber">Development mode: the email could not be sent, so here is your code: {devCode}. Check RESEND_API_KEY and EMAIL_FROM in .env, and the server log for the reason.</Notice> : null}
             {info ? <Notice tone="green">{info}</Notice> : null}
             {error ? <Notice>{error}</Notice> : null}
 
