@@ -28,12 +28,13 @@ export interface CheckoutInput {
 const DISPATCH_RADIUS_MILES = 15;
 
 async function loadCheckout(c: Db, userId: string, input: CheckoutInput) {
-  const farm = await one<{ id: string; name: string; owner_id: string; is_active: boolean; onboarding_status: string; supports_express: boolean; supports_batch: boolean; supports_hybrid_pick: boolean;
+  const farm = await one<{ id: string; name: string; owner_id: string; is_active: boolean; onboarding_status: string; suspended_at: string | null; supports_express: boolean; supports_batch: boolean; supports_hybrid_pick: boolean;
     service_radius_miles: number; location: { lat: number; lng: number } }>(
-    c, `select id, name, owner_id, is_active, onboarding_status, supports_express, supports_batch, supports_hybrid_pick, service_radius_miles, ${geoJson('location')} as location from farms where id = $1`,
+    c, `select id, name, owner_id, is_active, onboarding_status, suspended_at, supports_express, supports_batch, supports_hybrid_pick, service_radius_miles, ${geoJson('location')} as location from farms where id = $1`,
     [input.farm_id],
   );
   if (!farm || !farm.is_active) throw notFound('Farm');
+  if (farm.suspended_at) throw invalid(`${farm.name} is not taking orders right now`);
   if (farm.onboarding_status !== 'approved') throw invalid(`${farm.name} is not taking orders yet (compliance review in progress)`);
   const supported = { express_delivery: farm.supports_express, scheduled_batch: farm.supports_batch, hybrid_pick_deliver: farm.supports_hybrid_pick }[input.mode];
   if (!supported) throw invalid(`${farm.name} does not offer this fulfillment mode`);

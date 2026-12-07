@@ -1,9 +1,9 @@
 // Admin console: review queues (compliance, cooler, farm labor, background), live operations, disputes, users.
 import { asService, many, one } from '../db';
-import { conflict, invalid, notFound } from '../errors';
-import { audit } from '../http';
-import { notify } from './notify';
-import { recomputeFarmOnboarding } from './onboarding';
+import { notFound } from '../errors';
+import { adminAudit } from './admin-audit';
+import * as money from './money';
+import * as safety from './safety';
 
 export async function queues() {
   return asService(async (c) => ({
@@ -57,72 +57,6 @@ export async function queues() {
   }));
 }
 
-export async function reviewComplianceDoc(adminId: string, docId: string, approve: boolean, notes: string | null, ip: string) {
-  return asService(async (c) => {
-    const d = await one<{ farm_id: string; doc_type: string; inspection_number: string | null; status: string }>(c, 'select * from farm_compliance_docs where id = $1 for update', [docId]);
-    if (!d) throw notFound('Document');
-    if (d.status !== 'pending') throw conflict('Already reviewed');
-    await c.query('update farm_compliance_docs set status = $2, reviewer_id = $3, reviewed_at = now(), review_notes = $4 where id = $1',
-      [docId, approve ? 'approved' : 'rejected', adminId, notes]);
-    if (approve && ['usda_grant_of_inspection', 'state_meat_inspection'].includes(d.doc_type)) {
-      await c.query('update farms set usda_inspection_number = $2, inspection_verified_at = now(), updated_at = now() where id = $1', [d.farm_id, d.inspection_number]);
-    }
-    if (approve && d.doc_type === 'cold_storage') await c.query('update farms set cold_storage_attested_at = coalesce(cold_storage_attested_at, now()) where id = $1', [d.farm_id]);
-    if (approve && d.doc_type === 'fsma_attestation') await c.query('update farms set fsma_attested_at = coalesce(fsma_attested_at, now()) where id = $1', [d.farm_id]);
-    const f = await one<{ owner_id: string }>(c, 'select owner_id from farms where id = $1', [d.farm_id]);
-    await notify(c, f!.owner_id, 'compliance', approve ? 'Document approved' : 'Document rejected',
-      `${d.doc_type.replace(/_/g, ' ')}${notes ? `: ${notes}` : ''}`, { farm_id: d.farm_id });
-    await audit(c, adminId, approve ? 'compliance.approve' : 'compliance.reject', 'farm_compliance_doc', docId, { notes }, ip);
-    return { onboarding_status: await recomputeFarmOnboarding(c, d.farm_id) };
-  }, adminId);
-}
-
-/** Reject a farm outright (fraud, out of area), or lift a rejection so the automatic gate applies again. */
-export async function reviewFarm(adminId: string, farmId: string, decision: 'reject' | 'reopen', note: string | null, ip: string) {
-  return asService(async (c) => {
-    const f = await one<{ owner_id: string; name: string }>(c, 'select owner_id, name from farms where id = $1 for update', [farmId]);
-    if (!f) throw notFound('Farm');
-    if (decision === 'reject') {
-      await c.query("update farms set onboarding_status = 'rejected', onboarding_note = $2, updated_at = now() where id = $1", [farmId, note]);
-      await notify(c, f.owner_id, 'compliance', 'Farm application declined', note ?? 'Contact HarvestRun support for details.', { farm_id: farmId });
-    } else {
-      await c.query("update farms set onboarding_status = 'pending_docs', onboarding_note = $2, updated_at = now() where id = $1", [farmId, note]);
-    }
-    await audit(c, adminId, `farm.${decision}`, 'farm', farmId, { note }, ip);
-    return { onboarding_status: decision === 'reject' ? 'rejected' : await recomputeFarmOnboarding(c, farmId) };
-  }, adminId);
-}
-
-export async function reviewWorker(adminId: string, workerId: string, field: 'cooler' | 'labor' | 'background', decision: 'approved' | 'rejected' | 'clear' | 'consider', ip: string) {
-  return asService(async (c) => {
-    const w = await one(c, 'select 1 from worker_profiles where user_id = $1 for update', [workerId]);
-    if (!w) throw notFound('Worker');
-    if (field === 'cooler') {
-      if (!['approved', 'rejected'].includes(decision)) throw invalid('Approve or reject');
-      await c.query(`update worker_profiles set cooler_status = $2, has_insulated_cooler = $3, cooler_verified_at = case when $3 then now() else null end where user_id = $1`,
-        [workerId, decision, decision === 'approved']);
-    } else if (field === 'labor') {
-      if (!['approved', 'rejected'].includes(decision)) throw invalid('Approve or reject');
-      await c.query('update worker_profiles set labor_status = $2, farm_labor_approved = $3 where user_id = $1', [workerId, decision, decision === 'approved']);
-    } else {
-      // Background checks only come from Checkr. An admin can only adjudicate a Checkr report that came
-      // back "consider": 'clear' engages the worker after individualized assessment; 'consider' keeps them
-      // blocked, and the adverse action itself is started in the Checkr dashboard (Checkr sends the FCRA notices).
-      if (!['clear', 'consider'].includes(decision)) throw invalid('Use clear or consider');
-      const r = await one<{ background_status: string; checkr_report_id: string | null }>(c, 'select background_status, checkr_report_id from worker_profiles where user_id = $1', [workerId]);
-      if (!r?.checkr_report_id || r.background_status !== 'consider') {
-        throw conflict('Only a Checkr report marked "consider" can be adjudicated here. Clear results come from Checkr automatically.');
-      }
-      await c.query(`update worker_profiles set background_status = $2, checkr_adjudication = $3, background_updated_at = now(),
-                       is_online = case when $2 = 'clear' then is_online else false end where user_id = $1`,
-        [workerId, decision, decision === 'clear' ? 'engaged' : 'pre_adverse_action']);
-    }
-    const label = { cooler: 'Cooler verification', labor: 'Farm Labor', background: 'Background check' }[field];
-    await notify(c, workerId, 'verification', `${label}: ${decision}`, decision === 'approved' || decision === 'clear' ? 'You are all set.' : 'Contact support for details.', {});
-    await audit(c, adminId, `worker.${field}.${decision}`, 'user', workerId, {}, ip);
-  }, adminId);
-}
-
 export async function liveBoard() {
   return asService(async (c) => ({
     orders: await many(c,
@@ -146,26 +80,32 @@ export async function liveBoard() {
 
 export async function users(q: string) {
   return asService((c) => many(c,
-    `select u.id, u.email, u.full_name, u.is_suspended, u.created_at, array_agg(r.role order by r.role) as roles
+    `select u.id, u.email, u.full_name, u.is_suspended, u.created_at, array_agg(r.role::text order by r.role) as roles
        from users u left join user_roles r on r.user_id = u.id
       where $1 = '' or u.email ilike '%' || $1 || '%' or u.full_name ilike '%' || $1 || '%'
       group by u.id order by u.created_at desc limit 100`, [q]));
 }
 
-export async function setSuspended(adminId: string, userId: string, suspended: boolean, ip: string) {
-  return asService(async (c) => {
-    await c.query('update users set is_suspended = $2 where id = $1', [userId, suspended]);
-    if (suspended) {
-      await c.query('update sessions set revoked_at = now() where user_id = $1 and revoked_at is null', [userId]);
-      await c.query('update worker_profiles set is_online = false where user_id = $1', [userId]);
-    }
-    await audit(c, adminId, suspended ? 'user.suspend' : 'user.unsuspend', 'user', userId, {}, ip);
-  }, adminId);
+/** Selfie, refund and strike actions from the first console, now also written to admin_audit_logs. */
+export async function reviewSelfieAudited(adminId: string, checkId: string, approve: boolean, note: string | null, ip: string) {
+  const before = await asService((c) => one<{ worker_id: string; status: string }>(c, 'select worker_id, status from selfie_checks where id = $1', [checkId]));
+  if (!before) throw notFound('Selfie check');
+  const out = await safety.reviewSelfie(adminId, checkId, approve, note, ip);
+  await asService((c) => adminAudit(c, { adminId, action: approve ? 'worker.selfie.approve' : 'worker.selfie.reject', targetType: 'worker', targetId: before.worker_id, note,
+    prev: { selfie_check: checkId, status: before.status }, next: { status: approve ? 'approved' : 'rejected' }, ip }));
+  return out;
 }
 
-export async function auditLog(entityType?: string, entityId?: string) {
-  return asService((c) => many(c,
-    `select a.*, u.full_name as actor_name from audit_log a left join users u on u.id = a.actor_id
-      where ($1::text is null or a.entity_type = $1) and ($2::text is null or a.entity_id = $2) order by a.id desc limit 200`,
-    [entityType ?? null, entityId ?? null]));
+export async function refundAudited(adminId: string, orderId: string, amountCents: number, reason: string, ip: string) {
+  const r = await money.refundOrder(adminId, orderId, amountCents, reason, ip);
+  await asService((c) => adminAudit(c, { adminId, action: r.full ? 'finance.refund_full' : 'finance.refund_partial', targetType: 'order', targetId: orderId, reasonCode: 'support', note: reason, next: { amount_cents: amountCents }, ip }));
+  return r;
+}
+
+export async function setStrikesAudited(adminId: string, workerId: string, count: number, note: string | null, ip: string) {
+  const before = await asService((c) => one<{ strike_count: number }>(c, 'select strike_count from worker_profiles where user_id = $1', [workerId]));
+  if (!before) throw notFound('Worker');
+  const out = await safety.adjustStrikes(adminId, workerId, count, note, ip);
+  await asService((c) => adminAudit(c, { adminId, action: 'worker.strikes_set', targetType: 'worker', targetId: workerId, note, prev: before, next: { strike_count: count }, ip }));
+  return out;
 }
