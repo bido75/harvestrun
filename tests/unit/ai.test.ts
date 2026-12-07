@@ -192,9 +192,10 @@ describe('gemma engine (hosted Gemma on the Gemini API)', () => {
     process.env.GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1beta`;
     process.env.GEMINI_API_KEY = 'test-key';
     process.env.GEMINI_TIMEOUT_MS = '300';
+    process.env.GEMINI_RETRY_DELAY_MS = '10';
     delete process.env.AI_BASE_URL;
   });
-  afterAll(() => { server.closeAllConnections(); server.close(); for (const k of ['GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_TIMEOUT_MS', 'AI_BASE_URL', 'AI_TIMEOUT_MS']) delete process.env[k]; });
+  afterAll(() => { server.closeAllConnections(); server.close(); for (const k of ['GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_TIMEOUT_MS', 'GEMINI_RETRY_DELAY_MS', 'AI_BASE_URL', 'AI_TIMEOUT_MS']) delete process.env[k]; });
   const schema = z.object({ ok: z.boolean() });
   const text = (t: string) => ({ json: { modelVersion: 'gemma-4-31b-it', candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text: t }] } }] } });
 
@@ -227,6 +228,17 @@ describe('gemma engine (hosted Gemma on the Gemini API)', () => {
     const r = await chatJson({ role: 'fast', schema, system: 's', user: 'u' });
     expect(r).toMatchObject({ ok: true, provider: 'gemini' });
     delete process.env.AI_BASE_URL;
+  });
+
+  it('retries a busy model, then switches to the backup model', async () => {
+    const seen: string[] = [];
+    reply = (path) => {
+      seen.push(path);
+      return path.includes('gemma-4-31b-it') ? { status: 503, json: { error: { message: 'high demand' } } } : text('{"ok": true}');
+    };
+    const r = await chatJson({ role: 'deep', schema, system: 's', user: 'u' });
+    expect(r).toMatchObject({ ok: true, provider: 'gemini' });
+    expect(seen.map((p) => p.split('/').pop())).toEqual(['gemma-4-31b-it:generateContent', 'gemma-4-31b-it:generateContent', 'gemma-4-26b-a4b-it:generateContent']);
   });
 
   it('reports a rejected key and timeouts without throwing', async () => {

@@ -34,7 +34,10 @@ export function aiConfig() {
     gemini: {
       apiKey: geminiKey,
       baseUrl: (read('GEMINI_BASE_URL') ?? 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, ''),
-      timeoutMs: Number(read('GEMINI_TIMEOUT_MS') ?? 20000),
+      timeoutMs: Number(read('GEMINI_TIMEOUT_MS') ?? 25000),
+      retryDelayMs: Number(read('GEMINI_RETRY_DELAY_MS') ?? 1500),
+      // Tried when the role's model is busy (HTTP 429/503) or too slow.
+      fallbackModel: read('GEMINI_MODEL_FALLBACK') ?? 'gemma-4-26b-a4b-it',
       // The Gemini API hosts the two large Gemma 4 models. Both read images and call tools.
       models: {
         fast: read('GEMINI_MODEL_FAST') ?? 'gemma-4-26b-a4b-it',
@@ -130,12 +133,10 @@ export function toGeminiSchema(s: unknown): unknown {
   return out;
 }
 
-/** Hosted Gemma on the Gemini API (generateContent). */
-async function chatGemini(o: ChatOptions): Promise<Reply | Failure> {
+/** One generateContent call to one hosted model. `busy` marks Google's 429/503 "high demand" answers. */
+async function geminiOnce(o: ChatOptions, model: string, ms: number): Promise<(Reply | Failure) & { busy?: boolean }> {
   const g = aiConfig().gemini;
-  const model = g.models[o.role];
   const started = Date.now();
-  const ms = Math.max(o.timeoutMs ?? 0, g.timeoutMs);
   const parts = [{ text: o.user }, ...(o.images ?? []).map((i) => ({ inlineData: { mimeType: i.mime, data: i.data.toString('base64') } }))];
   try {
     return await timed(ms, async (signal) => {
@@ -153,8 +154,8 @@ async function chatGemini(o: ChatOptions): Promise<Reply | Failure> {
         }),
       });
       if (!res.ok) {
-        const text = (await res.text().catch(() => '')).slice(0, 300);
-        return { ok: false, status: 'error', error: `Gemini HTTP ${res.status} ${text}`, model, latency_ms: Date.now() - started, provider: 'gemini' } as Failure;
+        const text = (await res.text().catch(() => '')).slice(0, 200);
+        return { ok: false, status: 'error', error: `Gemini HTTP ${res.status} ${text}`, model, latency_ms: Date.now() - started, provider: 'gemini', busy: res.status === 429 || res.status === 503 } as Failure & { busy: boolean };
       }
       const body = (await res.json()) as { modelVersion?: string; candidates?: { content?: { parts?: { text?: string; thought?: boolean; functionCall?: { name: string; args?: object } }[] } }[] };
       const out = body.candidates?.[0]?.content?.parts;
@@ -168,6 +169,38 @@ async function chatGemini(o: ChatOptions): Promise<Reply | Failure> {
   } catch (e) {
     return failure(e, ms, model, started, 'gemini');
   }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Hosted Gemma on the Gemini API. The free tier often answers 503 "high demand", so within one
+ * time budget: retry the role's model once after a short pause when Google says it is busy, then
+ * try the backup model (26B MoE by default) if the first one is busy or too slow.
+ */
+async function chatGemini(o: ChatOptions): Promise<Reply | Failure> {
+  const g = aiConfig().gemini;
+  const budget = Math.max(o.timeoutMs ?? 0, g.timeoutMs);
+  const started = Date.now();
+  const models = [...new Set([g.models[o.role], g.fallbackModel])];
+  const errors: string[] = [];
+  let last: Failure | null = null;
+  for (const [i, model] of models.entries()) {
+    const isLast = i === models.length - 1;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const left = budget - (Date.now() - started);
+      if (left < 50) break;
+      // Leave room for the backup model when the first one hangs.
+      const r = await geminiOnce(o, model, isLast ? left : Math.min(left, Math.round(budget * 0.6)));
+      if (r.ok) return { ...r, latency_ms: Date.now() - started };
+      last = r;
+      errors.push(`${model}: ${r.error}`);
+      if (!r.busy) break;
+      await sleep(Math.min(g.retryDelayMs, Math.max(0, budget - (Date.now() - started) - 50)));
+    }
+  }
+  const fallbackFailure: Failure = { ok: false, status: 'timeout', error: `No answer within ${budget} ms`, model: models[0], latency_ms: 0, provider: 'gemini' };
+  return { ...(last ?? fallbackFailure), error: errors.join(' ; ').slice(0, 600) || fallbackFailure.error, latency_ms: Date.now() - started };
 }
 
 /**
@@ -260,9 +293,10 @@ async function probeGemini(timeoutMs: number) {
 export async function probe(timeoutMs = 3000) {
   const cfg = aiConfig();
   const providers = await Promise.all(cfg.providers.map((p) => (p === 'gemini' ? probeGemini(timeoutMs) : probeLocal(timeoutMs))));
-  const first = providers.find((p) => p.reachable) ?? providers[0];
+  // Summarize the provider that will actually answer: reachable and with every model it needs.
+  const first = providers.find((p) => p.reachable && p.missing.length === 0) ?? providers.find((p) => p.reachable) ?? providers[0];
   return {
-    enabled: cfg.enabled, reachable: providers.some((p) => p.reachable), providers,
+    enabled: cfg.enabled, reachable: providers.some((p) => p.reachable), providers, active: first?.provider ?? null,
     // Flat fields kept for the existing admin screen.
     models: first?.models ?? cfg.models, available: first?.available ?? [], missing: first?.missing ?? [],
     ...(cfg.enabled ? {} : { hint: 'Set GEMINI_API_KEY in .env to use hosted Gemma, or AI_BASE_URL for a local Ollama.' }),
