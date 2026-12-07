@@ -180,23 +180,24 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  */
 async function chatGemini(o: ChatOptions): Promise<Reply | Failure> {
   const g = aiConfig().gemini;
-  const budget = Math.max(o.timeoutMs ?? 0, g.timeoutMs);
+  const budget = o.timeoutMs ?? g.timeoutMs;
   const started = Date.now();
   const models = [...new Set([g.models[o.role], g.fallbackModel])];
   const errors: string[] = [];
   let last: Failure | null = null;
   for (const [i, model] of models.entries()) {
-    const isLast = i === models.length - 1;
+    // Every model but the last shares 60% of the budget (attempts and retry pause together),
+    // so the backup model always keeps at least 40%.
+    const deadline = started + (i === models.length - 1 ? budget : Math.round(budget * 0.6));
     for (let attempt = 0; attempt < 2; attempt++) {
-      const left = budget - (Date.now() - started);
+      const left = deadline - Date.now();
       if (left < 50) break;
-      // Leave room for the backup model when the first one hangs.
-      const r = await geminiOnce(o, model, isLast ? left : Math.min(left, Math.round(budget * 0.6)));
+      const r = await geminiOnce(o, model, left);
       if (r.ok) return { ...r, latency_ms: Date.now() - started };
       last = r;
       errors.push(`${model}: ${r.error}`);
-      if (!r.busy) break;
-      await sleep(Math.min(g.retryDelayMs, Math.max(0, budget - (Date.now() - started) - 50)));
+      if (!r.busy || attempt === 1) break;
+      await sleep(Math.min(g.retryDelayMs, Math.max(0, deadline - Date.now() - 50)));
     }
   }
   const fallbackFailure: Failure = { ok: false, status: 'timeout', error: `No answer within ${budget} ms`, model: models[0], latency_ms: 0, provider: 'gemini' };

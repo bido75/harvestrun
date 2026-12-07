@@ -242,6 +242,13 @@ describe('gemma engine (hosted Gemma on the Gemini API)', () => {
     expect(seen.map((p) => p.split('/').pop())).toEqual(['gemma-4-31b-it:generateContent', 'gemma-4-31b-it:generateContent', 'gemma-4-26b-a4b-it:generateContent']);
   });
 
+  it('keeps time for the backup model when the main model hangs', async () => {
+    reply = (path) => (path.includes('gemma-4-31b-it') ? { ...text('{"ok": true}'), delay: 1000 } : text('{"ok": true}'));
+    const r = await chatJson({ role: 'deep', schema, system: 's', user: 'u' });
+    expect(r).toMatchObject({ ok: true, provider: 'gemini' });
+    expect(r.latency_ms).toBeLessThan(300);
+  });
+
   it('reports a rejected key and timeouts without throwing', async () => {
     reply = () => ({ status: 403, json: { error: { message: 'API key not valid' } } });
     const e = await chatJson({ role: 'fast', schema, system: 's', user: 'u' });
