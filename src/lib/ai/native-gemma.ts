@@ -3,6 +3,7 @@
 // (see docs/AI.md). When it is missing — Expo Go, web, desktop browsers — every call returns null
 // and callers fall back to the server endpoint, then to deterministic/manual flows.
 import { requireOptionalNativeModule } from 'expo';
+import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
 interface HarvestRunGemmaModule {
@@ -94,4 +95,70 @@ export async function removeDeviceModel(name: DeviceModelName) {
 /** Preload the vision model in the background after launch so the first pickup photo check is fast. */
 export async function warmUpDeviceModels() {
   if (native && (await hasModel(DEVICE_MODELS.vision))) await native.warmUp(DEVICE_MODELS.vision).catch(() => false);
+}
+
+// --- Automatic download ------------------------------------------------------------------
+// Model weights are too large to ship inside the APK (Gemma 4 E2B is about 2.6 GB), so the app
+// fetches them by itself the first time a farmer or worker signs in on Wi-Fi. Nobody has to tap
+// anything. Until a model is on the phone, every feature uses the server (hosted Gemma), then the
+// deterministic fallback.
+export type AutoDownloadState = { name: string; pct: number; error?: string } | null;
+let autoState: AutoDownloadState = null;
+let autoRunning = false;
+const autoFailed = new Set<string>();
+const autoListeners = new Set<(s: AutoDownloadState) => void>();
+const setAuto = (s: AutoDownloadState) => { autoState = s; autoListeners.forEach((f) => f(s)); };
+
+export const autoDownloadState = () => autoState;
+export function onAutoDownload(fn: (s: AutoDownloadState) => void) {
+  autoListeners.add(fn);
+  return () => { autoListeners.delete(fn); };
+}
+
+const UNMETERED = new Set([Network.NetworkStateType.WIFI, Network.NetworkStateType.ETHERNET]);
+async function onWifi() {
+  const n = await Network.getNetworkStateAsync().catch(() => null);
+  return !!n?.isConnected && !!n.type && UNMETERED.has(n.type);
+}
+
+/**
+ * Download any offered on-device model that is missing, one at a time, only on Wi-Fi. Safe to call
+ * repeatedly: it does nothing while a download runs, and a model that failed is not retried until
+ * the app restarts. `list` returns the server's /api/v1/ai/device-models answer.
+ */
+export async function autoDownloadDeviceModels(list: () => Promise<{ models: { name: string; url: string }[] }>) {
+  if (!native || autoRunning) return;
+  autoRunning = true;
+  try {
+    if (!(await onWifi())) return;
+    const { models } = await list();
+    const have = await installedModels();
+    // Vision first: it powers the pickup and cooler photo checks.
+    const todo = models
+      .filter((m) => m.url.startsWith('https://') && !have.includes(m.name) && !autoFailed.has(m.name))
+      .sort((a, b) => (a.name === DEVICE_MODELS.vision ? -1 : b.name === DEVICE_MODELS.vision ? 1 : 0));
+    for (const m of todo) {
+      if (!(await onWifi())) break;
+      setAuto({ name: m.name, pct: 0 });
+      try {
+        await downloadDeviceModel(m.name as DeviceModelName, m.url, (pct) => setAuto({ name: m.name, pct }));
+        setAuto(null);
+      } catch (e) {
+        autoFailed.add(m.name);
+        setAuto({ name: m.name, pct: 0, error: String((e as Error)?.message ?? e) });
+      }
+    }
+  } catch {
+    // Offline or the server is down: try again on the next launch or Wi-Fi change.
+  } finally {
+    autoRunning = false;
+  }
+}
+
+/** Re-run the automatic download whenever the phone joins Wi-Fi. Returns an unsubscribe function. */
+export function watchWifiForDeviceModels(list: () => Promise<{ models: { name: string; url: string }[] }>) {
+  if (!native) return () => {};
+  autoDownloadDeviceModels(list).catch(() => {});
+  const sub = Network.addNetworkStateListener((e) => { if (e.isConnected && e.type && UNMETERED.has(e.type)) autoDownloadDeviceModels(list).catch(() => {}); });
+  return () => sub.remove();
 }

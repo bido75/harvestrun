@@ -8,7 +8,7 @@ import { baselineInsights, clampAdjustments, MIN_HOURLY_CENTS } from '@/domain/a
 import { verdictFor } from '@/domain/ai/inspection';
 import { eventHash, sha256Hex, stableJson } from '@/domain/ai/sha256';
 import { parseCommand, toolDefinitions, validateToolCall } from '@/domain/ai/voice-tools';
-import { chatJson, extractJson } from '@/server/ai/gemma-engine';
+import { chatJson, chatToolCall, extractJson, probe, toGeminiSchema } from '@/server/ai/gemma-engine';
 
 describe('sha256 + event chain', () => {
   it('matches node:crypto, including unicode', () => {
@@ -171,5 +171,82 @@ describe('gemma engine (OpenAI-compatible client)', () => {
   it('extracts JSON from chatty replies', () => {
     expect(extractJson('here you go {"a":{"b":1}} thanks')).toEqual({ a: { b: 1 } });
     expect(() => extractJson('nothing')).toThrow();
+  });
+});
+
+describe('gemma engine (hosted Gemma on the Gemini API)', () => {
+  let server: Server;
+  let reply: (path: string, body: any) => { delay?: number; status?: number; json: unknown } = () => ({ json: {} });
+  let last: { path: string; key: string | undefined; body: any } | null = null;
+  beforeAll(async () => {
+    server = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (d) => (raw += d)).on('end', () => {
+        const body = JSON.parse(raw || '{}');
+        last = { path: req.url ?? '', key: req.headers['x-goog-api-key'] as string | undefined, body };
+        const r = reply(req.url ?? '', body);
+        setTimeout(() => { res.writeHead(r.status ?? 200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.json)); }, r.delay ?? 0);
+      });
+    });
+    await new Promise<void>((ok) => server.listen(0, ok));
+    process.env.GEMINI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1beta`;
+    process.env.GEMINI_API_KEY = 'test-key';
+    process.env.GEMINI_TIMEOUT_MS = '300';
+    delete process.env.AI_BASE_URL;
+  });
+  afterAll(() => { server.closeAllConnections(); server.close(); for (const k of ['GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_TIMEOUT_MS', 'AI_BASE_URL', 'AI_TIMEOUT_MS']) delete process.env[k]; });
+  const schema = z.object({ ok: z.boolean() });
+  const text = (t: string) => ({ json: { modelVersion: 'gemma-4-31b-it', candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text: t }] } }] } });
+
+  it('sends system prompt, text and inline images to generateContent and validates the JSON', async () => {
+    reply = () => text('```json\n{"ok": true}\n```');
+    const r = await chatJson({ role: 'deep', schema, system: 'sys', user: 'read this', images: [{ mime: 'application/pdf', data: Buffer.from('%PDF') }] });
+    expect(r).toMatchObject({ ok: true, data: { ok: true }, provider: 'gemini' });
+    expect(last!.path).toBe('/v1beta/models/gemma-4-31b-it:generateContent');
+    expect(last!.key).toBe('test-key');
+    expect(last!.body.systemInstruction.parts[0].text).toBe('sys');
+    expect(last!.body.contents[0].parts[1].inlineData).toEqual({ mimeType: 'application/pdf', data: Buffer.from('%PDF').toString('base64') });
+  });
+
+  it('maps tool calls both ways and rejects calls that fail validation', async () => {
+    reply = () => ({ json: { candidates: [{ content: { parts: [{ functionCall: { name: 'log_harvest_crates', args: { crates: 12 } } }] } }] } });
+    const tools = toolDefinitions(['log_harvest_crates', 'verify_cold_chain_temp']);
+    const r = await chatToolCall({ role: 'tools', system: 's', user: 'log 12 crates', tools, validate: (n, a) => !!validateToolCall(n, a) });
+    expect(r).toMatchObject({ ok: true, data: { name: 'log_harvest_crates', arguments: { crates: 12 } } });
+    const decl = last!.body.tools[0].functionDeclarations;
+    expect(decl.map((d: any) => d.name)).toEqual(['log_harvest_crates', 'verify_cold_chain_temp']);
+    expect(JSON.stringify(decl)).not.toContain('additionalProperties');
+    expect(last!.body.toolConfig.functionCallingConfig.mode).toBe('ANY');
+    reply = () => ({ json: { candidates: [{ content: { parts: [{ functionCall: { name: 'log_harvest_crates', args: { crates: -3 } } }] } }] } });
+    expect((await chatToolCall({ role: 'tools', system: 's', user: 'x', tools, validate: (n, a) => !!validateToolCall(n, a) })).status).toBe('invalid_output');
+  });
+
+  it('falls back from a failing local server to hosted Gemma', async () => {
+    process.env.AI_BASE_URL = 'http://127.0.0.1:9/v1'; // nothing listens on port 9
+    reply = () => text('{"ok": true}');
+    const r = await chatJson({ role: 'fast', schema, system: 's', user: 'u' });
+    expect(r).toMatchObject({ ok: true, provider: 'gemini' });
+    delete process.env.AI_BASE_URL;
+  });
+
+  it('reports a rejected key and timeouts without throwing', async () => {
+    reply = () => ({ status: 403, json: { error: { message: 'API key not valid' } } });
+    const e = await chatJson({ role: 'fast', schema, system: 's', user: 'u' });
+    expect(e.status).toBe('error');
+    expect(!e.ok && e.error).toContain('403');
+    reply = () => ({ ...text('{"ok":true}'), delay: 800 });
+    expect((await chatJson({ role: 'fast', schema, system: 's', user: 'u' })).status).toBe('timeout');
+  });
+
+  it('probe lists which hosted Gemma models the key can use', async () => {
+    reply = () => ({ json: { models: [{ name: 'models/gemma-4-26b-a4b-it' }, { name: 'models/gemma-4-31b-it' }] } });
+    const p = await probe(500);
+    expect(p).toMatchObject({ enabled: true, reachable: true });
+    expect(p.providers[0]).toMatchObject({ provider: 'gemini', missing: [] });
+  });
+
+  it('strips JSON-schema keys the Gemini API does not accept', () => {
+    expect(toGeminiSchema({ type: 'object', additionalProperties: false, properties: { a: { type: 'number', exclusiveMinimum: 0, default: 1 } }, required: ['a'] }))
+      .toEqual({ type: 'object', properties: { a: { type: 'number', minimum: 0 } }, required: ['a'] });
   });
 });
