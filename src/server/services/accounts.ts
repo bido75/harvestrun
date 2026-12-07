@@ -24,9 +24,9 @@ export async function signUp(input: { email: string; password: string; full_name
     for (const r of roles) await c.query('insert into user_roles (user_id, role) values ($1, $2)', [u!.id, r]);
     await audit(c, u!.id, 'user.sign_up', 'user', u!.id, { roles }, meta.ip);
     const code = await issueCode(c, { email: input.email }, 'verify_email');
-    await deliverCode(input.email, null, 'verify_email', code);
+    const delivered = await deliverCode(input.email, null, 'verify_email', code);
     const tokens = await createSession(c, u!.id, meta);
-    return { ...tokens, dev_code: env.devAuthCodes ? code : undefined };
+    return { ...tokens, dev_code: devFallback(code, delivered) };
   });
 }
 
@@ -47,12 +47,19 @@ export async function signIn(email: string, password: string, meta: { ip: string
   return out;
 }
 
+/** Sends the code; returns true when at least one channel delivered it. */
 async function deliverCode(email: string | null, phone: string | null, purpose: CodePurpose, code: string) {
   const what = { login: 'sign-in', verify_email: 'verification', reset_password: 'password reset', verify_phone: 'verification' }[purpose];
   const text = `Your HarvestRun ${what} code is ${code}. It expires in 10 minutes.`;
-  if (email) await sendEmail(email, `HarvestRun ${what} code`, text);
-  if (phone) await sendSms(phone, text);
+  const sent = await Promise.all([
+    email ? sendEmail(email, `HarvestRun ${what} code`, text) : null,
+    phone ? sendSms(phone, text) : null,
+  ]);
+  return sent.includes('sent');
 }
+
+/** Dev-only fallback: show the code on screen only when it could not be delivered. */
+const devFallback = (code: string | null | undefined, delivered: boolean) => (env.devAuthCodes && code && !delivered ? code : undefined);
 
 /** Always answers the same way whether or not the account exists (no account enumeration). */
 export async function requestCode(email: string, purpose: 'login' | 'reset_password' | 'verify_email') {
@@ -61,8 +68,8 @@ export async function requestCode(email: string, purpose: 'login' | 'reset_passw
     if (!u) return null;
     return issueCode(c, { email }, purpose);
   });
-  if (code) await deliverCode(email, null, purpose, code);
-  return { sent: true, dev_code: env.devAuthCodes && code ? code : undefined };
+  const delivered = code ? await deliverCode(email, null, purpose, code) : false;
+  return { sent: true, dev_code: devFallback(code, delivered) };
 }
 
 export async function verifyCode(email: string, code: string, purpose: 'login' | 'verify_email', meta: { ip: string; userAgent?: string; deviceId?: string }) {
@@ -107,7 +114,7 @@ export async function requestPhoneCode(userId: string, phone: string | undefined
   if (out === 'taken') throw conflict('That phone number is already verified on another account');
   if (!out) throw invalid('Add a mobile number first');
   const sms = await sendSms(out.phone, `Your HarvestRun verification code is ${out.code}. It expires in 10 minutes.`);
-  return { sent: sms === 'sent', channel: sms === 'sent' ? 'sms' : 'none', dev_code: env.devAuthCodes ? out.code : undefined };
+  return { sent: sms === 'sent', channel: sms === 'sent' ? 'sms' : 'none', dev_code: devFallback(out.code, sms === 'sent') };
 }
 
 export async function verifyPhone(userId: string, code: string) {
