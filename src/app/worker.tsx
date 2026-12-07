@@ -1,9 +1,9 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Image, Pressable, Text, View } from 'react-native';
-import { DeviceAiCard, PickupInspection, VoiceCopilot } from '@/components/ai';
+import { DeviceAiCard, VoiceCopilot } from '@/components/ai';
 import { NotificationsCard } from '@/components/notifications';
-import { QrScanner } from '@/components/qr-scanner';
+import { ZeroTouchPickup } from '@/components/pickup';
 import { ChatPanel } from '@/components/chat';
 import { RateCard, SelfieCheck, SosButton } from '@/components/safety';
 import { Badge, Button, Card, Columns, Empty, Field, Grid, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
@@ -174,12 +174,8 @@ function useCountdown(iso: string | null) {
 }
 
 function ActiveTrip({ id }: { id: string }) {
-  const { data: o } = useApi<Order>(`/api/orders/${id}`);
+  const { data: o, refresh } = useApi<Order>(`/api/orders/${id}`);
   const { run, busy, error } = useAction();
-  const [qr, setQr] = useState<string | null>(null);
-  const [temp, setTemp] = useState('');
-  const [coolerPhoto, setCoolerPhoto] = useState<string | null>(null);
-  const [coolerUri, setCoolerUri] = useState<string | null>(null);
   const [dropPhoto, setDropPhoto] = useState<string | null>(null);
   const [eta, setEta] = useState<number | null>(null);
   const lease = useCountdown(o && !o.claim_acknowledged_at ? o.claim_expires_at : null);
@@ -203,9 +199,9 @@ function ActiveTrip({ id }: { id: string }) {
 
   if (!o) return <Card><Loading /></Card>;
   const post = (action: string, body: object = {}) => run(action, () => api.post(`/api/orders/${id}/${action}`, body));
-  const shoot = async (kind: 'cooler_pickup' | 'delivery_proof', set: (v: string) => void) => {
+  const shoot = async (kind: 'delivery_proof', set: (v: string) => void) => {
     const uri = await takePhoto(); if (!uri) return;
-    const up = await run(kind, () => api.upload(kind, uri)); if (up) { set(up); if (kind === 'cooler_pickup') setCoolerUri(uri); }
+    const up = await run(kind, () => api.upload(kind, uri)); if (up) set(up);
   };
   return (
     <Card tone={o.requires_cold_chain ? 'cold' : 'warn'}>
@@ -213,6 +209,7 @@ function ActiveTrip({ id }: { id: string }) {
       <P small>{o.items?.map((i) => `${i.emoji ?? ''} ${i.name} × ${i.quantity}`).join(', ')}</P>
       {o.requires_livestock_hauler ? <Notice tone="amber">🐐 Live animal transport: check ear tag {(o.items ?? []).filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} when loading, secure it in the stock crate or trailer, and give water and shade on any stop.</Notice> : null}
       {o.livestock_fulfillment === 'butcher_delivery' ? <P small muted>🥩 Butchered to order: keep the cooler ≤ 40°F the whole trip.</P> : null}
+      {!o.requires_livestock_hauler ? <P small muted>🧤 Zero-touch delivery: the farm weighs, seals and labels everything. Keep packages sealed and never open, weigh or repack food.{o.mode === 'hybrid_pick_deliver' ? ' Picking or packing happens only while you are clocked into this farm’s Pick & Deliver shift.' : ''}</P> : null}
       {lease ? <Notice tone="amber">Start driving to the farm within {lease} or the gig is offered to someone else.</Notice> : null}
       {eta != null ? <P small muted>ETA reported to the customer: ~{eta} min</P> : null}
       {error ? <Notice>{error}</Notice> : null}
@@ -227,22 +224,7 @@ function ActiveTrip({ id }: { id: string }) {
             <Button small variant="ghost" title="Can't make it" busy={busy === 'release'} onPress={() => post('release', { reason: 'Driver released the gig' })} />
           </Row>
           {o.status === 'ready_for_pickup' ? (
-            <View style={{ gap: 8 }}>
-              <H3>Pickup checks</H3>
-              {qr ? <Badge>✓ QR scanned</Badge> : <QrScanner onCode={setQr} />}
-              {o.requires_cold_chain ? <VoiceCopilot role="gig_worker" orderId={id} onTemperature={(f) => setTemp(String(f))} /> : null}
-              {o.requires_cold_chain ? (
-                <>
-                  <Field label="Cooler temperature (°F) — must be 40 or below" value={temp} onChangeText={setTemp} keyboardType="decimal-pad" />
-                  {Number(temp) > 40 ? <Notice>Above 40°F. Add ice packs and re-check before taking the food.</Notice> : null}
-                  {coolerPhoto ? <Image source={{ uri: api.fileUrl(coolerPhoto) }} style={{ width: 120, height: 90, borderRadius: 8 }} /> : null}
-                  {coolerPhoto && coolerUri ? <PickupInspection orderId={id} uploadId={coolerPhoto} localUri={coolerUri} requiresColdChain={o.requires_cold_chain} items={o.items ?? []} /> : null}
-                  <Button small variant="secondary" title={coolerPhoto ? 'Retake cooler photo' : '📷 Photo of food in cooler'} busy={busy === 'cooler_pickup'} onPress={() => shoot('cooler_pickup', setCoolerPhoto)} />
-                </>
-              ) : null}
-              <Button title="Confirm pickup" busy={busy === 'pickup'} disabled={!qr || (o.requires_cold_chain && (!temp || Number(temp) > 40 || !coolerPhoto))}
-                onPress={() => post('pickup', { qr_token: qr, temperature_f: temp ? Number(temp) : undefined, cooler_photo_upload_id: coolerPhoto ?? undefined })} />
-            </View>
+            <ZeroTouchPickup orderId={id} onDone={refresh} />
           ) : <P small muted>The farm is still packing. You’ll get an alert when it’s ready.</P>}
         </View>
       ) : (
@@ -321,9 +303,11 @@ function Shifts({ gear }: { gear: Gear }) {
             <Button small variant="secondary" title="🧭 Navigate" onPress={() => openNavigation(s.farm_location, s.farm_name)} />
             {s.status === 'claimed' ? <Button small title="Clock in" busy={busy === `in${s.id}`} onPress={() => clock(s, 'in')} /> : null}
           </Row>
+          {s.status === 'claimed' ? <P small muted>Don’t pick, pack or touch unwrapped food until you clock in.</P> : null}
           {s.status === 'in_progress' ? (
             <>
               <P small>Clocked in {new Date(s.timecard!.clock_in_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {s.timecard!.clock_in_distance_m} m from pin</P>
+              <Notice tone="green">🧤 Food handling authorized for this shift only: gloves on, wash hands, follow the farm’s WPS and hygiene rules under the farmer’s supervision.</Notice>
               {s.pay_type === 'per_crate' ? <Field label={s.timecard?.crates_logged ? `Crates picked (${s.timecard.crates_logged} logged by voice)` : 'Crates picked'} value={crates[s.id] ?? (s.timecard?.crates_logged != null ? String(s.timecard.crates_logged) : '')} onChangeText={(v) => setCrates({ ...crates, [s.id]: v })} keyboardType="number-pad" /> : null}
               <Button small title="Clock out" busy={busy === `out${s.id}`} onPress={() => clock(s, 'out')} />
             </>

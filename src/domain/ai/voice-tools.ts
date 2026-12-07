@@ -13,6 +13,8 @@ export const voiceTools = {
     weight_lbs: z.number().positive().max(1000).describe('Final packed weight in pounds'),
     item_hint: z.string().max(80).optional().describe('Item name when the order has several weighed items'),
     generate_pickup_code: z.boolean().default(true).describe('Mark ready for pickup, which creates the pickup QR code'),
+    package_count: z.number().int().min(1).max(200).optional().describe('Number of sealed packages going out, e.g. 2'),
+    holding_temp_f: z.number().min(-40).max(120).optional().describe('Cold-storage holding temperature the farmer read, in Fahrenheit'),
   }).describe('Farmer: record the final weight of a weighed order, charge it and mark it ready for pickup'),
   log_harvest_crates: z.object({
     crates: z.number().int().min(1).max(10000).describe('Number of crates picked since the last log'),
@@ -74,7 +76,10 @@ export function parseCommand(text: string, allowed: ToolName[] = [...TOOL_NAMES]
       const weight = t.match(new RegExp(`${NUM}\\s*(?:lbs?|pounds?)\\b`));
       if (!order || !weight) return null;
       const hint = t.match(/(?:the|for)\s+([a-z ]{3,40}?)\s+(?:at|is|weighs)\s/);
-      return { order_number: Number(order[1]), weight_lbs: num(weight[1]), item_hint: hint?.[1]?.trim(), generate_pickup_code: true };
+      const packs = t.match(new RegExp(`${NUM}\\s*(?:sealed\\s*)?(?:packages?|packs?|bags?|boxes)\\b`));
+      const temp = t.match(/(-?\d+(?:\.\d+)?)\s*(?:°|degrees?|deg\b|fahrenheit)/);
+      return { order_number: Number(order[1]), weight_lbs: num(weight[1]), item_hint: hint?.[1]?.trim(), generate_pickup_code: true,
+        package_count: packs ? num(packs[1]) : undefined, holding_temp_f: temp ? Number(temp[1]) : undefined };
     }],
     ['verify_cold_chain_temp', () => {
       if (!/(temp|cooler|degrees|°|fahrenheit|thermometer)/.test(t)) return null;
@@ -118,7 +123,7 @@ export function parseCommand(text: string, allowed: ToolName[] = [...TOOL_NAMES]
 export function describeToolCall(c: ToolCall): string {
   switch (c.tool) {
     case 'finalize_order_weight':
-      return `Weigh order #${c.args.order_number}${c.args.item_hint ? ` (${c.args.item_hint})` : ''} at ${c.args.weight_lbs} lb, charge the final amount${c.args.generate_pickup_code ? ' and create the pickup code' : ''}`;
+      return `Weigh order #${c.args.order_number}${c.args.item_hint ? ` (${c.args.item_hint})` : ''} at ${c.args.weight_lbs} lb${c.args.package_count ? `, ${c.args.package_count} sealed package${c.args.package_count === 1 ? '' : 's'}` : ''}${c.args.holding_temp_f != null ? ` held at ${c.args.holding_temp_f}°F` : ''}, charge the final amount${c.args.generate_pickup_code ? ' and create the pickup code' : ''}`;
     case 'log_harvest_crates':
       return `Add ${c.args.crates} crate${c.args.crates === 1 ? '' : 's'} to your current shift`;
     case 'post_urgent_shift':

@@ -4,13 +4,15 @@
 import { z } from 'zod';
 import { clampAdjustments, baselineInsights, type InsightInput } from '@/domain/ai/farm-insights';
 import { planBatches, validateProposal, type PlanOrder, type PlanShift } from '@/domain/ai/dispatch-plan';
-import { equipmentPrompt, inspectionPrompt, inspectionSchema, verdictFor, type Inspection } from '@/domain/ai/inspection';
+import { equipmentPrompt, inspectionSchema, verdictFor, type Inspection } from '@/domain/ai/inspection';
+import { crossCheckPrompt, crossCheckSchema, crossCheckVerdict, missingManualCheck, type CrossCheck, type ManualChecks, type PickupManifest } from '@/domain/pickup';
 import { TOOLS_BY_ROLE, parseCommand, toolDefinitions, validateToolCall, type ToolCall } from '@/domain/ai/voice-tools';
 import { MAX_COLD_CHAIN_TEMP_F } from '@/domain/guardrails';
 import { asService, asUser, geoJson, many, one } from '../db';
 import { forbidden, invalid, notFound } from '../errors';
 import { audit } from '../http';
 import { getObject } from '../providers/storage';
+import { buildManifest } from './orders';
 import { aiConfig, chatJson, chatToolCall, logDecision, primaryModel, probe } from '../ai/gemma-engine';
 
 /** Onboarding pre-screens and admin reviews: nobody is waiting at a pickup, so hosted Gemma gets a longer budget. */
@@ -32,48 +34,60 @@ export async function status() {
   return { ...(await probe()), timeout_ms: aiConfig().timeoutMs };
 }
 
-// --- 1. Pickup photo inspection (server path; the device path logs its own result) ---------
-export async function inspectPickup(userId: string, orderId: string, uploadId: string) {
-  const o = await asService((c) => one<{ driver_id: string | null; requires_cold_chain: boolean; status: string; items: string[]; has_meat: boolean }>(c,
-    `select o.driver_id, o.requires_cold_chain, o.status,
-            coalesce(array_agg(i.name order by i.name) filter (where i.id is not null), '{}') as items,
-            bool_or(i.category = 'meat') as has_meat
-       from orders o left join order_items oi on oi.order_id = o.id left join inventory_items i on i.id = oi.item_id
-      where o.id = $1 group by o.id`, [orderId]));
+// --- 1. Pickup cross-check: one photo vs. the farm's sealed manifest -------------------------
+// Gemma 4 E2B reads the label, counts the sealed packages and looks for the cooler and ice packs,
+// with the manifest's expected values in its prompt. The verdict is recomputed here from the raw
+// fields (domain/pickup.ts), so a model saying "match" while counting 1 of 2 packages is a mismatch.
+
+async function pickupContext(userId: string, orderId: string, uploadId: string) {
+  const o = await asService((c) => one<{ driver_id: string | null; pickup_manifest: PickupManifest | null; package_count: number | null; farmer_verified_temp_f: number | null; status: string }>(c,
+    'select driver_id, pickup_manifest, package_count, farmer_verified_temp_f, status from orders where id = $1', [orderId]));
   if (!o) throw notFound('Order');
   if (o.driver_id !== userId) throw forbidden('This gig is not assigned to you');
   const owner = await asService((c) => one<{ owner_id: string; kind: string }>(c, 'select owner_id, kind from uploads where id = $1', [uploadId]));
-  if (!owner || owner.owner_id !== userId || owner.kind !== 'cooler_pickup') throw invalid('Upload the cooler photo first');
-
-  const img = await loadImage(uploadId);
-  const r = img
-    ? await chatJson({ role: 'vision', schema: inspectionSchema, system: 'You are a food-safety inspector. Answer with JSON only.', user: inspectionPrompt({ ...o, has_meat: !!o.has_meat }), images: [img] })
-    : null;
-  const result: Inspection | null = r?.ok ? r.data : null;
-  const verdict = verdictFor(result);
-  const decision_id = await logDecision({
-    feature: 'pickup_inspection', model: r?.model ?? primaryModel('vision'), source: result ? 'server' : 'fallback',
-    status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: userId, subject_type: 'order', subject_id: orderId,
-    input_summary: { upload_id: uploadId, requires_cold_chain: o.requires_cold_chain, items: o.items },
-    output: { result, verdict }, latency_ms: r?.latency_ms, error: r && !r.ok ? r.error : img ? null : 'Photo format not supported by the model',
+  if (!owner || owner.owner_id !== userId || owner.kind !== 'cooler_pickup') throw invalid('Upload the pickup photo first');
+  const manifest = o.pickup_manifest ?? await asService(async (c) => {
+    const n = await one<{ n: number }>(c, 'select coalesce(sum(quantity), 0)::int as n from order_items where order_id = $1', [orderId]);
+    return buildManifest(c, orderId, { package_count: o.package_count ?? Math.max(1, n?.n ?? 1), farmer_verified_temp_f: o.farmer_verified_temp_f == null ? null : Number(o.farmer_verified_temp_f) });
   });
-  return { decision_id, verdict, result, source: result ? 'server' : 'fallback', fallback_reason: r && !r.ok ? r.status : img ? null : 'unsupported_image' };
+  return manifest;
 }
 
-/** On-device (LiteRT) result: validated and logged, then treated exactly like a server result. */
-export async function recordDeviceInspection(userId: string, orderId: string, uploadId: string, raw: unknown, model: string, latencyMs: number) {
-  const o = await asService((c) => one<{ driver_id: string | null }>(c, 'select driver_id from orders where id = $1', [orderId]));
-  if (!o) throw notFound('Order');
-  if (o.driver_id !== userId) throw forbidden('This gig is not assigned to you');
-  const parsed = inspectionSchema.safeParse(raw);
-  const result = parsed.success ? parsed.data : null;
-  const verdict = verdictFor(result);
+function crossCheckOutput(result: CrossCheck | null, manifest: PickupManifest) {
+  const v = crossCheckVerdict(result, manifest);
+  return { result, verdict: v.verdict, checks: v.checks, discrepancies: v.discrepancies };
+}
+
+export type CrossCheckOutcome = ReturnType<typeof crossCheckOutput> & { decision_id: string | null; source: 'device' | 'server' | 'fallback'; fallback_reason?: string | null };
+
+/** Server path: hosted or local Gemma looks at the photo. No model = 'unavailable' and the manual checklist applies. */
+export async function inspectPickup(userId: string, orderId: string, uploadId: string): Promise<CrossCheckOutcome> {
+  const manifest = await pickupContext(userId, orderId, uploadId);
+  const img = await loadImage(uploadId);
+  const r = img
+    ? await chatJson({ role: 'vision', schema: crossCheckSchema, system: 'You are a food-safety pickup inspector. Answer with JSON only.', user: crossCheckPrompt(manifest), images: [img] })
+    : null;
+  const out = crossCheckOutput(r?.ok ? r.data : null, manifest);
   const decision_id = await logDecision({
-    feature: 'pickup_inspection', model, source: 'device', status: result ? 'ok' : 'invalid_output', actor_id: userId,
-    subject_type: 'order', subject_id: orderId, input_summary: { upload_id: uploadId }, output: { result, verdict }, latency_ms: latencyMs,
-    error: parsed.success ? null : parsed.error.issues[0]?.message,
+    feature: 'pickup_inspection', model: r?.model ?? primaryModel('vision'), source: out.result ? 'server' : 'fallback',
+    status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: userId, subject_type: 'order', subject_id: orderId,
+    input_summary: { upload_id: uploadId, order_label: manifest.order_label, ear_tags: manifest.ear_tags, package_count: manifest.package_count, requires_cold_chain: manifest.requires_cold_chain },
+    output: out, latency_ms: r?.latency_ms, error: r && !r.ok ? r.error : img ? null : 'Photo format not supported by the model',
   });
-  return { decision_id, verdict, result, source: 'device' as const };
+  return { ...out, decision_id, source: out.result ? 'server' : 'fallback', fallback_reason: r && !r.ok ? r.status : img ? null : 'unsupported_image' };
+}
+
+/** On-device (LiteRT) result: validated and re-judged against the stored manifest, then logged like a server result. */
+export async function recordDeviceInspection(userId: string, orderId: string, uploadId: string, raw: unknown, model: string, latencyMs: number): Promise<CrossCheckOutcome> {
+  const manifest = await pickupContext(userId, orderId, uploadId);
+  const parsed = crossCheckSchema.safeParse(raw);
+  const out = crossCheckOutput(parsed.success ? parsed.data : null, manifest);
+  const decision_id = await logDecision({
+    feature: 'pickup_inspection', model, source: 'device', status: out.result ? 'ok' : 'invalid_output', actor_id: userId,
+    subject_type: 'order', subject_id: orderId, input_summary: { upload_id: uploadId, order_label: manifest.order_label, package_count: manifest.package_count },
+    output: out, latency_ms: latencyMs, error: parsed.success ? null : parsed.error.issues[0]?.message,
+  });
+  return { ...out, decision_id, source: 'device' };
 }
 
 /**
@@ -105,17 +119,25 @@ export async function inspectEquipment(userId: string, uploadId: string, device?
 }
 
 /**
- * Called from the pickup transaction. A confident AI rejection of this exact photo blocks pickup
- * until the driver retakes it or overrides with a reason. No AI result (or AI off) never blocks.
+ * Called from the pickup transaction. Gemma's match on this exact photo lets the courier go with no
+ * typing. A confident mismatch blocks until the farm and courier fix it and retake the photo, or the
+ * courier overrides it with a reason and ticks the checklist. No model, or an unsure one: the courier
+ * ticks the manual cross-check checklist.
  */
-export async function pickupInspectionBlock(c: import('../db').Db, orderId: string, uploadId: string | undefined): Promise<string | null> {
-  if (!uploadId) return null;
-  const d = await one<{ verdict: string; human_override: string; warnings: string[] | null }>(c,
-    `select output->>'verdict' as verdict, human_override, array(select jsonb_array_elements_text(output->'result'->'warnings')) as warnings
+export async function pickupCrossCheckGate(c: import('../db').Db, orderId: string, uploadId: string, manifest: PickupManifest, manual: ManualChecks | undefined):
+  Promise<{ ok: true; mode: 'ai' | 'manual'; decision_id: string | null } | { ok: false; message: string; discrepancies: string[] }> {
+  const d = await one<{ id: string; verdict: string | null; human_override: string | null; discrepancies: string[] | null }>(c,
+    `select id, output->>'verdict' as verdict, human_override, array(select jsonb_array_elements_text(coalesce(output->'discrepancies', output->'result'->'warnings', '[]'::jsonb))) as discrepancies
        from ai_decision_logs where feature = 'pickup_inspection' and subject_id = $1 and input_summary->>'upload_id' = $2
       order by created_at desc limit 1`, [orderId, uploadId]);
-  if (!d || d.verdict !== 'blocked' || d.human_override === 'overridden') return null;
-  return `The photo check flagged this pickup${d.warnings?.length ? `: ${d.warnings.slice(0, 2).join('; ')}` : ''}. Fix and retake the photo, or override with a reason.`;
+  if (d?.verdict === 'match' && d.human_override !== 'rejected') return { ok: true, mode: 'ai', decision_id: d.id };
+  const discrepancies = d?.discrepancies ?? [];
+  if ((d?.verdict === 'mismatch' || d?.verdict === 'blocked') && d.human_override !== 'overridden') {
+    return { ok: false, message: `Manifest mismatch: ${discrepancies.slice(0, 3).join('; ') || 'the photo does not match the sealed order'}. Resolve it with the farm and retake the photo, or override with a reason.`, discrepancies };
+  }
+  const missing = missingManualCheck(manual, manifest);
+  if (missing) return { ok: false, message: `Confirm "${missing}" on the cross-check list before leaving the farm`, discrepancies };
+  return { ok: true, mode: 'manual', decision_id: d?.id ?? null };
 }
 
 export async function overrideDecision(userId: string, isAdmin: boolean, decisionId: string, action: 'accepted' | 'overridden' | 'rejected', reason: string | null) {

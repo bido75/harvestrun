@@ -32,6 +32,7 @@ export interface Order {
   farm_location: Point; customer_name: string; driver_name: string | null; pickup_qr_token?: string;
   items?: OrderItem[]; events?: OrderEvent[]; payment?: { provider: string; status: string; amount_authorized_cents: number; amount_captured_cents: number; amount_refunded_cents: number } | null;
   livestock_fulfillment?: LivestockFulfillment | null; requires_livestock_hauler?: boolean; bill_of_sale?: BillOfSale | null;
+  package_count?: number | null; farmer_verified_temp_f?: number | null; pickup_crosscheck?: 'ai' | 'manual' | null;
   my_reviews?: { target_type: string; rating: number }[]; viewer?: { is_customer: boolean; is_farmer: boolean; is_driver: boolean };
 }
 export interface Quote {

@@ -12,7 +12,7 @@ import * as orderAction from '@/app/api/orders/[id]/[action]+api';
 import * as feed from '@/app/api/worker/feed+api';
 import { LIVESTOCK, processingFeeCents } from '@/domain/pricing';
 import { pool } from '@/server/db';
-import { call, IDS, PASSWORD, SHEPHERD, sql } from './helpers';
+import { call, IDS, SEAL, PASSWORD, SHEPHERD, sql } from './helpers';
 
 const G104 = 'c0000000-0000-4000-8000-000000000010';
 const G108 = 'c0000000-0000-4000-8000-000000000011';
@@ -99,8 +99,8 @@ describe('live livestock in the marketplace', () => {
     expect((await act('start-prep', butchered.id, T.sam)).status).toBe(200);
     expect((await sql('select status from livestock_animals where item_id = $1', [G104]))[0].status).toBe('in_processing');
     const line = butchered.items[0];
-    expect((await act('ready', butchered.id, T.sam, { weights: [] })).status).toBe(422);
-    const ok = await act('ready', butchered.id, T.sam, { weights: [{ order_item_id: line.id, final_weight_lbs: 40 }] });
+    expect((await act('ready', butchered.id, T.sam, { ...SEAL, weights: [] })).status).toBe(422);
+    const ok = await act('ready', butchered.id, T.sam, { ...SEAL, weights: [{ order_item_id: line.id, final_weight_lbs: 40 }] });
     expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     const fee = processingFeeCents(36.8); // 32 lb + 15% cap
     expect(ok.json.order.subtotal_cents).toBe(25500 + fee);
@@ -127,7 +127,7 @@ describe('live livestock in the marketplace', () => {
   });
 
   it('only offers live transport to a worker with a verified pickup truck', async () => {
-    expect((await act('ready', live.id, T.sam, { weights: [] })).status).toBe(200);
+    expect((await act('ready', live.id, T.sam, { ...SEAL, weights: [] })).status).toBe(200);
     const f = await call(feed.GET, 'GET', '/api/worker/feed', { token: T.marcus, query: SHEPHERD });
     const gig = f.json.available.find((g: any) => g.id === live.id);
     expect(gig.blocked_reason).toMatch(/pickup truck/);
