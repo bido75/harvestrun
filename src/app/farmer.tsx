@@ -80,6 +80,8 @@ function Orders({ farmId }: { farmId: string }) {
 function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> } }) {
   const { run, busy, error } = useAction();
   const [weights, setWeights] = useState<Record<string, string>>({});
+  const [packages, setPackages] = useState('');
+  const [holdTemp, setHoldTemp] = useState('');
   const [qr, setQr] = useState<string | null>(null);
   const [subFor, setSubFor] = useState<string | null>(null);
   // Lines weighed before capture: variable-weight meat, and butchered animals (final dressed weight).
@@ -96,7 +98,7 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       <P small muted>{MODE_LABEL[o.mode]}{o.scheduled_window_start ? ` · ${timeRange(o.scheduled_window_start, o.scheduled_window_end!)}` : ''} · {new Date(o.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</P>
       <Row wrap gap={6}>
         {o.livestock_fulfillment ? <Badge tone={o.livestock_fulfillment === 'butcher_delivery' ? 'cold' : 'amber'}>{o.livestock_fulfillment === 'butcher_delivery' ? '🔪' : '🛻'} {FULFILLMENT_LABEL[o.livestock_fulfillment]}</Badge> : null}
-        {o.requires_cold_chain ? <Badge tone="cold">❄️ Keep ≤ 40°F · driver must log temp</Badge> : null}
+        {o.requires_cold_chain ? <Badge tone="cold">❄️ Keep ≤ 40°F · log your holding temp</Badge> : null}
       </Row>
       {o.bill_of_sale ? <P small muted>📜 Bill of sale: {o.bill_of_sale.buyer_name}, {o.bill_of_sale.buyer_address} · {o.bill_of_sale.ear_tags.map((t) => `#${t}`).join(', ')} · {new Date(o.bill_of_sale.accepted_at).toLocaleDateString()}</P> : null}
       {o.items.map((i) => i.ear_tag ? (
@@ -121,6 +123,16 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
             : null}
         </View>
       ))}
+      {['pending', 'preparing'].includes(o.status) ? (
+        <View style={{ gap: 6 }}>
+          <P small muted>Seal and label every {o.requires_livestock_hauler ? 'animal (ear tag visible)' : 'package'} with {`ORD-${o.order_number ?? ''}`}{hasAnimals ? ` / ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')}` : ''}. The courier only scans and cross-checks; they never weigh or open anything.</P>
+          <Row wrap>
+            <Field cream label={o.requires_livestock_hauler ? 'Animals going out' : 'Sealed packages'} value={packages} keyboardType="number-pad" onChangeText={setPackages} />
+            {o.requires_cold_chain ? <Field cream label="Holding temp (°F, must be ≤ 40)" value={holdTemp} keyboardType="decimal-pad" onChangeText={setHoldTemp} /> : null}
+          </Row>
+          {o.requires_cold_chain && Number(holdTemp) > 40 ? <Notice>Above 40°F. Chill the packages before handing them to a courier.</Notice> : null}
+        </View>
+      ) : o.package_count ? <P small muted>📦 {o.package_count} sealed {o.requires_livestock_hauler ? 'animal(s)' : 'package(s)'}{o.farmer_verified_temp_f != null ? ` · held at ${o.farmer_verified_temp_f}°F` : ''}{o.pickup_crosscheck ? ` · courier cross-check: ${o.pickup_crosscheck === 'ai' ? 'Gemma matched the photo' : 'done by hand'}` : ''}</P> : null}
       <Divider />
       {o.captured_amount_cents != null ? <MoneyRow label="Charged" value={money(o.captured_amount_cents)} bold /> : <MoneyRow label="Card hold" value={money(o.authorized_amount_cents)} />}
       {o.driver_name ? <P small>🚚 {o.driver_name}{o.status === 'ready_for_pickup' && o.eta_minutes != null ? ` · ~${o.eta_minutes} min away` : ''}</P> : ['pending', 'preparing', 'ready_for_pickup'].includes(o.status) ? <P small muted>Waiting for a driver to claim</P> : null}
@@ -128,9 +140,11 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       <Row wrap>
         {o.status === 'pending' ? <Button small title="Start preparing" busy={busy === 'start-prep'} onPress={() => post('start-prep')} /> : null}
         {['pending', 'preparing'].includes(o.status) ? (
-          <Button small title={hasAnimals ? (variable.length ? 'Finalize Weight & Generate Pickup QR' : 'Charge & Generate Pickup QR') : variable.length ? 'Weigh, charge & mark ready' : 'Charge & mark ready'} busy={busy === 'ready'}
-            disabled={variable.some((i) => !(Number(weights[i.id]) > 0))}
-            onPress={() => post('ready', { weights: variable.map((i) => ({ order_item_id: i.id, final_weight_lbs: Number(weights[i.id]) })) })} />
+          <Button small title={hasAnimals && variable.length ? 'Finalize Weight & Generate Pickup QR' : 'Mark Ready & Generate Pickup QR'} busy={busy === 'ready'}
+            disabled={variable.some((i) => !(Number(weights[i.id]) > 0)) || !(Number.isInteger(Number(packages)) && Number(packages) >= 1)
+              || (o.requires_cold_chain && (holdTemp.trim() === '' || Number.isNaN(Number(holdTemp)) || Number(holdTemp) > 40))}
+            onPress={() => post('ready', { weights: variable.map((i) => ({ order_item_id: i.id, final_weight_lbs: Number(weights[i.id]) })), package_count: Number(packages),
+              farmer_verified_temp_f: o.requires_cold_chain ? Number(holdTemp) : undefined })} />
         ) : null}
         {o.status === 'ready_for_pickup' ? <Button small variant="secondary" title={qr ? 'Hide pickup QR' : 'Show pickup QR'} busy={busy === 'qr'} onPress={() => (qr ? setQr(null) : showQr())} /> : null}
         {['pending', 'preparing', 'ready_for_pickup'].includes(o.status) ? <Button small variant="ghost" title="Cancel & refund" busy={busy === 'cancel'} onPress={() => post('cancel', { reason: 'Cancelled by the farm' })} /> : null}
@@ -138,7 +152,7 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       {qr ? (
         <View style={{ alignItems: 'center', padding: 12, backgroundColor: '#fff', borderRadius: 12, gap: 6 }}>
           <QRCode value={qr} size={200} />
-          <P small muted>Driver scans this at pickup. Pickup token <P small style={{ fontWeight: '800', letterSpacing: 1 }}>{qr.slice(0, 6).toUpperCase()}</P>{hasAnimals ? ` · lot ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} → ${o.customer_name}` : ''}</P>
+          <P small muted>Courier scans this at pickup and the sealed manifest fills in on their phone. Label <P small style={{ fontWeight: '800', letterSpacing: 1 }}>{`ORD-${o.order_number ?? ''}`}</P>{hasAnimals ? ` · lot ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} → ${o.customer_name}` : ''}{o.package_count ? ` · ${o.package_count} sealed` : ''}</P>
         </View>
       ) : null}
       {o.status !== 'cancelled' ? <Row wrap><ChatPanel orderId={o.id} title="Message customer or driver" /></Row> : null}

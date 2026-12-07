@@ -6,7 +6,7 @@ Gemma gives recommendations, photo checks and tool calls. Deterministic code sti
 
 | Feature | Model (role) | Where it runs today | Fallback |
 |---|---|---|---|
-| Pickup photo check (cooler, sealed packaging, USDA label) | Gemma 4 E2B (`vision`) | On-device in the dev/store build once the model has downloaded, else server via `/api/v1/ai/inspect-pickup` | "Unavailable". The 40°F and photo rules still apply |
+| Pickup cross-check: one photo vs. the farm's sealed manifest (label/ear tag OCR, package count, seals, cooler + ice) | Gemma 4 E2B (`vision`) | On-device in the dev/store build once the model has downloaded, else server via `/api/v1/ai/inspect-pickup` | Manual cross-check checklist. The farm's 40°F reading and the photo are still required |
 | Onboarding cooler pre-screen (insulated cooler, ice packs, condition) | Gemma 4 E2B (`vision`) | On-device first, else server via `/api/v1/ai/inspect-equipment`. A confident "no cooler" asks for a retake | "Unavailable". An admin approves every cooler either way |
 | Offline actions (clock-in/out, crates, weights, delivery photo) | FunctionGemma 270M for voice | Hash-chained queue replayed to `/api/v1/sync`; geofence and 40°F rules re-checked on replay | Same queue, typed instead of spoken |
 | Voice copilot (`finalize_order_weight`, `log_harvest_crates`, `post_urgent_shift`, `verify_cold_chain_temp`) | FunctionGemma 270M (`tools`) | Server via `/api/v1/ai/voice-command`. On-device in the dev build | Built-in grammar parser that works offline |

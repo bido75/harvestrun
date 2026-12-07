@@ -1,9 +1,10 @@
 // Customer checkout and the farmer side of an order: quote, place (one transaction with an
 // authorized manual-capture hold), prep, weigh + capture + QR, dispatch, cancel/refund.
-import { randomBytes } from 'node:crypto';
 import { quoteOrder, estimatedLineCents, finalLineCents, serviceFeeCents, billableDressedLbs, estimatedDressedLbs, processingFeeCents, LIVESTOCK, PRICING, type LivestockFulfillment, type Mode } from '@/domain/pricing';
 import { billOfSaleStatement, type CutSheet } from '@/domain/livestock';
 import { cancellationFee } from '@/domain/cancellation';
+import { MAX_COLD_CHAIN_TEMP_F } from '@/domain/guardrails';
+import { checkFinalization, orderLabel, type PickupManifest } from '@/domain/pickup';
 import { calculateTax } from '../providers/tax';
 import { asService, asUser, geoJson, many, one, point, type Db } from '../db';
 import { conflict, forbidden, HttpError, invalid, notFound } from '../errors';
@@ -11,6 +12,7 @@ import { audit, log } from '../http';
 import * as maps from '../providers/maps';
 import * as pay from '../providers/payments';
 import { notify, notifyMany } from './notify';
+import { mintPickupToken } from '../pickup-qr';
 import { processPendingTransfers } from './settlement';
 
 export interface CartLine { item_id: string; quantity: number }
@@ -220,6 +222,7 @@ const ORDER_COLS = `o.id, o.order_number, o.customer_id, o.farm_id, o.driver_id,
   o.total_estimated_weight_lbs, o.pickup_temperature_f, o.cooler_photo_upload_id, o.delivery_photo_upload_id, o.claim_expires_at, o.claim_acknowledged_at,
   case when o.driver_location is null then null else ${geoJson('o.driver_location')} end as driver_location, o.driver_location_at,
   o.ready_at, o.picked_up_at, o.delivered_at, o.cancelled_at, o.cancel_reason, o.created_at, o.livestock_fulfillment, o.requires_livestock_hauler, o.bill_of_sale,
+  o.package_count, o.farmer_verified_temp_f::float8 as farmer_verified_temp_f, o.pickup_crosscheck,
   f.name as farm_name, f.address as farm_address, f.pickup_instructions, ${geoJson('f.location')} as farm_location, f.owner_id as farm_owner_id,
   cu.full_name as customer_name, dr.full_name as driver_name`;
 
@@ -287,6 +290,33 @@ async function lockFarmOrder(c: Db, userId: string, orderId: string) {
   return o;
 }
 
+/**
+ * The sealed pickup manifest, read from the order as the farm finalized it. Frozen on the order at
+ * "Mark Ready & Generate Pickup QR"; also used to rebuild one for orders made ready before this existed.
+ */
+export async function buildManifest(c: Db, orderId: string, seal: { package_count: number; farmer_verified_temp_f: number | null }): Promise<PickupManifest> {
+  const o = await one<{ order_number: number; farm_name: string; requires_cold_chain: boolean; requires_livestock_hauler: boolean; delivery_notes: string | null }>(c,
+    `select o.order_number, f.name as farm_name, o.requires_cold_chain, o.requires_livestock_hauler, o.delivery_notes
+       from orders o join farms f on f.id = o.farm_id where o.id = $1`, [orderId]);
+  if (!o) throw notFound('Order');
+  const lines = await many<{ name: string; emoji: string | null; quantity: number; unit: string; final_weight_lbs: number | null; final_dressed_weight_lbs: number | null; ear_tag: string | null; cut_sheet: CutSheet | null }>(c,
+    `select i.name, i.emoji, oi.quantity, i.unit, oi.final_weight_lbs::float8 as final_weight_lbs, oi.final_dressed_weight_lbs::float8 as final_dressed_weight_lbs, la.ear_tag, oi.cut_sheet
+       from order_items oi join inventory_items i on i.id = case when oi.substitution_status = 'approved' and oi.substitution_kind = 'swap' then coalesce(oi.substituted_item_id, oi.item_id) else oi.item_id end
+       left join livestock_animals la on la.item_id = oi.item_id
+      where oi.order_id = $1 and not (oi.substitution_status = 'approved' and oi.substitution_kind = 'remove') and oi.substitution_status <> 'rejected_refunded'
+      order by i.name`, [orderId]);
+  const weighed = lines.map((l) => l.final_dressed_weight_lbs ?? l.final_weight_lbs).filter((w): w is number => w != null);
+  return {
+    order_id: orderId, order_number: Number(o.order_number), order_label: orderLabel(Number(o.order_number)), farm_name: o.farm_name,
+    ear_tags: lines.map((l) => l.ear_tag).filter((t): t is string => !!t),
+    lines: lines.map((l) => ({ name: l.name, emoji: l.emoji, quantity: l.quantity, unit: l.unit, final_weight_lbs: l.final_dressed_weight_lbs ?? l.final_weight_lbs, ear_tag: l.ear_tag, cut_sheet: l.cut_sheet })),
+    final_weight_lbs: weighed.length ? Math.round(weighed.reduce((a, b) => a + b, 0) * 100) / 100 : null,
+    package_count: seal.package_count, farmer_verified_temp_f: seal.farmer_verified_temp_f,
+    requires_cold_chain: o.requires_cold_chain, max_temp_f: MAX_COLD_CHAIN_TEMP_F, live_animal: o.requires_livestock_hauler,
+    customer_drop_off_notes: o.delivery_notes, finalized_at: new Date().toISOString(),
+  };
+}
+
 async function paymentFor(c: Db, orderId: string) {
   const p = await one<{ id: string; provider: 'stripe' | 'ledger'; provider_intent_id: string; status: string; amount_captured_cents: number; amount_refunded_cents: number; amount_authorized_cents: number }>(
     c, 'select * from payments where order_id = $1 for update', [orderId]);
@@ -313,10 +343,14 @@ export async function startPrep(userId: string, orderId: string) {
  * Weigh variable-weight lines, capture the final amount (never more than the hold), mint the pickup QR
  * and open the order for dispatch. Weights are required for every variable-weight line.
  */
-export async function finalizeAndReady(userId: string, orderId: string, weights: { order_item_id: string; final_weight_lbs: number }[], ip: string) {
+export async function finalizeAndReady(userId: string, orderId: string, weights: { order_item_id: string; final_weight_lbs: number }[], ip: string,
+  seal: { package_count?: number | null; farmer_verified_temp_f?: number | null } = {}) {
   const r = await asService(async (c) => {
     const o = await lockFarmOrder(c, userId, orderId);
     if (!['pending', 'preparing'].includes(o.status)) throw conflict('Order is already past preparation');
+    // The farm seals, counts and logs the holding temperature; the courier never re-weighs or opens anything.
+    const sealErr = checkFinalization({ requires_cold_chain: o.requires_cold_chain, live_animal: o.requires_livestock_hauler, package_count: seal.package_count, farmer_verified_temp_f: seal.farmer_verified_temp_f });
+    if (sealErr) throw invalid(sealErr, { field: seal.package_count == null ? 'package_count' : 'farmer_verified_temp_f' });
     const p = await paymentFor(c, orderId);
     if (!['requires_capture', 'succeeded'].includes(p.status)) throw conflict('The card hold is not confirmed yet');
 
@@ -357,17 +391,19 @@ export async function finalizeAndReady(userId: string, orderId: string, weights:
       throw new HttpError(422, `Final total ${total} exceeds the ${o.authorized_amount_cents} hold. Reduce the weight or cancel and ask the customer to re-order.`, 'exceeds_hold');
     }
     const cap = p.status === 'succeeded' ? { chargeId: null, captured: p.amount_captured_cents } : await pay.capture(p.provider_intent_id, total, `capture_${orderId}`);
-    const qr = randomBytes(24).toString('base64url');
+    const manifest = await buildManifest(c, orderId, { package_count: seal.package_count!, farmer_verified_temp_f: o.requires_cold_chain ? seal.farmer_verified_temp_f! : seal.farmer_verified_temp_f ?? null });
+    const qr = mintPickupToken(manifest);
     await c.query(
       `update payments set status = 'succeeded', amount_captured_cents = $2, provider_charge_id = coalesce($3, provider_charge_id), updated_at = now() where id = $1`,
       [p.id, cap.captured, cap.chargeId]);
     await c.query(
-      `update orders set subtotal_cents = $2, service_fee_cents = $3, captured_amount_cents = $4, pickup_qr_token = $5, tax_cents = $6, status = 'ready_for_pickup', ready_at = now() where id = $1`,
-      [orderId, subtotal, service, total, qr, tax]);
+      `update orders set subtotal_cents = $2, service_fee_cents = $3, captured_amount_cents = $4, pickup_qr_token = $5, tax_cents = $6, status = 'ready_for_pickup', ready_at = now(),
+                        package_count = $7, farmer_verified_temp_f = $8, pickup_manifest = $9 where id = $1`,
+      [orderId, subtotal, service, total, qr, tax, manifest.package_count, manifest.farmer_verified_temp_f, JSON.stringify(manifest)]);
     // Paid for: the animal is sold to this buyer (the ear tag stays linked to the order for traceability).
     await c.query(`update livestock_animals set status = 'sold', updated_at = now() where reserved_order_id = $1`, [orderId]);
     await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'ready_for_pickup', $2, $3)",
-      [orderId, userId, JSON.stringify({ captured_cents: total, released_cents: o.authorized_amount_cents - total })]);
+      [orderId, userId, JSON.stringify({ captured_cents: total, released_cents: o.authorized_amount_cents - total, package_count: manifest.package_count, farmer_verified_temp_f: manifest.farmer_verified_temp_f, final_weight_lbs: manifest.final_weight_lbs })]);
     await notify(c, o.customer_id, 'order_ready', 'Packed and ready', `Final total ${(total / 100).toFixed(2)} USD; the unused hold is released.`, { order_id: orderId });
     if (!o.driver_id) {
       const nearby = await many<{ user_id: string }>(c,
