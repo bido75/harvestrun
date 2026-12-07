@@ -267,9 +267,16 @@ export function DeviceAiCard() {
   const { run, busy, error } = useAction();
   useEffect(() => {
     let live = true;
-    const load = () => installedModels().then((m) => { if (live) setInstalled(m); }, () => {});
-    load();
-    const off = onAutoDownload((s) => { if (!live) return; setAuto(s); if (!s) load(); });
+    const load = async () => {
+      const m = await installedModels().catch(() => null);
+      if (live && m) setInstalled(m);
+    };
+    load().catch(() => {});
+    const off = onAutoDownload((s) => {
+      if (!live) return;
+      setAuto(s);
+      if (!s) load().catch(() => {});
+    });
     return () => { live = false; off(); };
   }, []);
   if (!hasNativeGemma() || !data?.models.length) return null;
