@@ -13,6 +13,9 @@ import { audit } from '../http';
 import { getObject } from '../providers/storage';
 import { aiConfig, chatJson, chatToolCall, logDecision, primaryModel, probe } from '../ai/gemma-engine';
 
+/** Onboarding pre-screens and admin reviews: nobody is waiting at a pickup, so hosted Gemma gets a longer budget. */
+const REVIEW_TIMEOUT_MS = 45_000;
+
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 /** Load an upload for the model. Photos always; PDFs only for documents (hosted Gemma reads them). HEIC can't go as-is. */
@@ -90,7 +93,7 @@ export async function inspectEquipment(userId: string, uploadId: string, device?
       error: parsed.success ? null : parsed.error.issues[0]?.message };
   } else {
     const img = await loadImage(uploadId);
-    const r = img ? await chatJson({ role: 'vision', schema: inspectionSchema, system: 'You are a food-safety inspector. Answer with JSON only.', user: equipmentPrompt(), images: [img] }) : null;
+    const r = img ? await chatJson({ role: 'vision', schema: inspectionSchema, system: 'You are a food-safety inspector. Answer with JSON only.', user: equipmentPrompt(), images: [img], timeoutMs: REVIEW_TIMEOUT_MS }) : null;
     result = r?.ok ? r.data : null;
     entry = { feature: 'equipment_inspection', model: r?.model ?? primaryModel('vision'), source: result ? 'server' : 'fallback',
       status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: userId, subject_type: 'worker', subject_id: userId,
@@ -249,9 +252,6 @@ const evidenceSchema = z.object({
   findings: z.array(z.string().max(300)).max(10),
   extracted: z.object({ inspection_number: z.string().max(60).nullish(), establishment_name: z.string().max(200).nullish(), expires_on: z.string().max(40).nullish() }).optional(),
 });
-
-/** Admin evidence review reads full documents and photos and nobody is waiting at a pickup, so it gets a longer budget. */
-const REVIEW_TIMEOUT_MS = 45_000;
 
 export async function reviewEvidence(adminId: string, input: { dispute_id?: string; compliance_doc_id?: string }) {
   if (input.compliance_doc_id) {
