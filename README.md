@@ -15,7 +15,7 @@ cp .env.example .env                 # then fill in AUTH_SECRET and SEED_DEMO_PA
 docker compose up -d                 # Postgres 16 + PostGIS on localhost:5432 (or point DATABASE_URL at Supabase)
 npm run db:reset                     # migrate + seed (local databases only)
 npx expo start                       # w = web; scan the QR with Expo Go for phone/tablet
-npm run cron                         # second terminal: watchdog every 60 s (re-dispatch, prep delays, shift escalation)
+npm run cron                         # second terminal: watchdog every 60 s + daily compliance check (6 AM)
 ```
 
 Sign in as `jordan@`, `sam@`, `lea@`, `marcus@`, `ana@` or `admin@demo.harvestrun.app` with your `SEED_DEMO_PASSWORD`,
@@ -95,7 +95,7 @@ supabase/migrations/   0001 core (users, sessions, codes, uploads, audit, notifi
                        0006 AI engine · 0007–0009 MASTER_SPEC slices 1–3 · 0010 watchdog · 0011 cooler AI pre-screen
 supabase/seed.sql      idempotent demo data
 scripts/db.mjs         migrate | seed | reset
-scripts/cron.mjs       watchdog runner (npm run cron / cron:once)
+scripts/cron.mjs       cron runner (npm run cron / cron:once / cron:compliance)
 src/domain/            pure pricing, guardrails, geo (unit tested)
 src/server/            env, db (asUser/asService), auth, http (route wrapper), providers/, services/, realtime
 src/app/api/           API routes (see each file's header comment)
@@ -106,7 +106,7 @@ tests/unit, tests/integration
 ## Known limits
 - Needs an EAS development build (not Expo Go): background GPS while the app is closed, push on a real device, on-device Gemma (LiteRT).
   In Expo Go telemetry streams only while the app is open, and AI falls back to the server.
-- The watchdog is an HTTP cron (`npm run cron` or any scheduler calling `POST /api/v1/cron/watchdog` with `Authorization: Bearer $CRON_SECRET`).
+- The watchdog is an HTTP cron (`npm run cron` or any scheduler calling `POST /api/v1/cron/watchdog` with `Authorization: Bearer $CRON_SECRET`). The compliance check is `POST /api/cron/compliance-watchdog`, once a day (`npm run cron` runs it at 6 AM, or schedule `npm run cron:compliance`).
 - Live updates use a long-lived LISTEN connection, so host the API on a Node server (`npx expo export` + `expo-server`), not a
   serverless edge. On Supabase you can switch the client to Supabase Realtime instead; the tables are added to its publication.
 - Rate limits are in memory per server process; use Redis when running several instances.

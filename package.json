@@ -63,6 +63,7 @@
     "db:reset": "node scripts/db.mjs reset",
     "cron": "node scripts/cron.mjs",
     "cron:once": "node scripts/cron.mjs --once",
+    "cron:compliance": "node scripts/cron.mjs --compliance",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "secret-scan": "node scripts/secret-scan.mjs --staged",
