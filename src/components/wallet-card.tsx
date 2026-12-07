@@ -17,6 +17,13 @@ export function WalletCard() {
       <H3>Earnings</H3>
       <MoneyRow label="Pending" value={money(w.pending)} />
       <MoneyRow label="Paid out" value={money(w.settled)} bold />
+      {w.by_kind && (w.by_kind.deliveries || w.by_kind.shifts || w.by_kind.tips) ? (
+        <Row wrap gap={6}>
+          <Badge tone="gray">🚚 Deliveries {money(w.by_kind.deliveries)}</Badge>
+          <Badge tone="gray">🌾 Farm shifts {money(w.by_kind.shifts)}</Badge>
+          <Badge>💚 Tips {money(w.by_kind.tips)}</Badge>
+        </Row>
+      ) : null}
       {!w.payouts_ready && w.provider === 'stripe' ? <P small muted>Finish Stripe payout setup to receive pending money.</P> : null}
       {w.provider === 'stripe' ? <Button small variant="secondary" title="Open Stripe payouts dashboard" onPress={() => api.post<{ url: string | null }>('/api/onboarding/payouts-dashboard').then((r) => openHosted(r.url))} /> : <P small muted>Test-ledger mode: payouts settle instantly on paper.</P>}
       <Divider />

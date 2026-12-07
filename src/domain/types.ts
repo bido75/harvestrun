@@ -12,7 +12,7 @@ export type OrderStatus =
 export type FulfillmentMode = 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver';
 export type ShiftPayType = 'hourly' | 'per_crate';
 export type ShiftStatus = 'open' | 'claimed' | 'in_progress' | 'completed' | 'cancelled';
-export type ItemCategory = 'meat' | 'produce' | 'dairy' | 'eggs';
+export type ItemCategory = 'meat' | 'produce' | 'dairy' | 'eggs' | 'livestock';
 export type VehicleType = 'sedan' | 'suv' | 'pickup_truck' | 'refrigerated_van';
 export type TaskType = 'harvest' | 'packing' | 'livestock_prep' | 'hybrid_pick_deliver';
 
@@ -75,6 +75,30 @@ export interface InventoryItem {
   stock_quantity: number;
   is_available: boolean;
   emoji?: string;
+  harvested_at?: string | null;
+  /** Present when the item is one live animal (category 'livestock'). */
+  animal?: LiveAnimal | null;
+}
+
+export type AnimalSpecies = 'goat' | 'lamb' | 'sheep' | 'cattle' | 'pig' | 'poultry';
+export type AnimalStatus = 'available' | 'reserved' | 'in_processing' | 'sold';
+export interface LiveAnimal {
+  ear_tag: string;
+  species: AnimalSpecies;
+  breed: string;
+  sex: string | null;
+  age_months: number | null;
+  live_weight_lbs: number;
+  dressed_yield_pct: number;
+  est_dressed_weight_lbs: number;
+  price_basis: 'per_head' | 'per_lb_live';
+  price_per_lb_live_cents: number | null;
+  photo_upload_id: string | null;
+  slaughter_path: 'custom_exempt' | 'usda_plant';
+  allows_butcher_delivery: boolean;
+  allows_live_pickup: boolean;
+  status: AnimalStatus;
+  reserved_order_id: string | null;
 }
 
 export interface Order {

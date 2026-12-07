@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { Image, Linking, View } from 'react-native';
 import { ChatPanel } from '@/components/chat';
 import { RateCard } from '@/components/safety';
+import { CutSheetSummary } from '@/components/livestock';
 import { StatusTracker } from '@/components/status-tracker';
+import { FULFILLMENT_LABEL } from '@/domain/livestock';
 import { Badge, Button, Card, Chip, Columns, Divider, Field, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen } from '@/components/ui';
 import { api, ApiError } from '@/lib/api';
 import { ago, MODE_LABEL, money } from '@/lib/format';
@@ -42,7 +44,8 @@ export default function OrderDetail() {
       <Row wrap gap={6}>
         <Badge tone="gray">{MODE_LABEL[o.mode]}</Badge>
         {o.requires_cold_chain ? <Badge tone="cold">❄️ Cold chain{o.pickup_temperature_f != null ? ` · picked up at ${o.pickup_temperature_f}°F` : ''}</Badge> : null}
-        {o.eta_minutes != null && ['ready_for_pickup', 'in_transit', 'preparing', 'pending'].includes(o.status) ? <Badge tone="amber">ETA ~{o.eta_minutes} min</Badge> : null}
+        {o.livestock_fulfillment ? <Badge tone={o.livestock_fulfillment === 'butcher_delivery' ? 'cold' : 'amber'}>{FULFILLMENT_LABEL[o.livestock_fulfillment]}</Badge> : null}
+        {o.eta_minutes != null && ['ready_for_pickup', 'in_transit', 'preparing', 'pending'].includes(o.status) ? <Badge tone="amber">ETA ~{o.eta_minutes >= 120 ? `${Math.round(o.eta_minutes / 60)} h` : `${o.eta_minutes} min`}</Badge> : null}
       </Row>
       {actError ? <Notice>{actError}</Notice> : null}
       {(o.items ?? []).filter((i) => i.substitution_status === 'proposed').map((i) => (
@@ -63,6 +66,13 @@ export default function OrderDetail() {
         </Card>
       ))}
       <Card><StatusTracker status={o.status} events={o.events ?? []} /></Card>
+      {o.bill_of_sale ? (
+        <Card tone="alt">
+          <H3>📜 {o.livestock_fulfillment === 'butcher_delivery' ? 'Pre-slaughter ownership bill of sale' : 'Live animal bill of sale'}</H3>
+          <P small>{o.bill_of_sale.statement}</P>
+          <P small muted>Accepted {new Date(o.bill_of_sale.accepted_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</P>
+        </Card>
+      ) : null}
       {o.driver_name ? (
         <Card tone="alt">
           <H3>🚚 {o.driver_name}</H3>
@@ -95,7 +105,15 @@ export default function OrderDetail() {
     <View style={{ gap: 12 }}>
       <Card>
         <H3>Receipt</H3>
-        {(o.items ?? []).map((i) => (
+        {(o.items ?? []).map((i) => i.ear_tag ? (
+          <View key={i.id} style={{ gap: 2 }}>
+            <MoneyRow label={`${i.emoji ?? ''} Tag #${i.ear_tag} · ${i.breed ?? i.name}`} value={money(i.animal_price_cents ?? i.unit_price_cents)} />
+            {i.est_dressed_weight_lbs != null ? (
+              <MoneyRow muted label={`Butcher processing · ${i.final_dressed_weight_lbs != null ? `${i.final_dressed_weight_lbs} lb dressed` : `est. ${i.est_dressed_weight_lbs} lb dressed`}`} value={money(i.processing_fee_cents ?? 0)} />
+            ) : null}
+            <CutSheetSummary sheet={i.cut_sheet} />
+          </View>
+        ) : (
           <MoneyRow key={i.id}
             label={`${i.emoji ?? ''} ${i.substitution_status === 'approved' && i.substitution_kind === 'swap' ? `${i.substitute_name} (for ${i.name})` : i.name} × ${i.quantity}${i.final_weight_lbs ? ` · ${i.final_weight_lbs} lb` : i.is_variable_weight ? ` · ~${i.estimated_weight_lbs} lb` : ''}${i.substitution_status === 'rejected_refunded' || (i.substitution_status === 'approved' && i.substitution_kind === 'remove') ? ' · refunded' : ''}`}
             value={money(i.final_line_total_cents)} />
@@ -103,7 +121,7 @@ export default function OrderDetail() {
         <Divider />
         <MoneyRow label="Subtotal" value={money(o.subtotal_cents)} />
         <MoneyRow label={`Delivery · ${o.distance_miles} mi`} value={money(o.delivery_fee_cents)} />
-        {o.pick_fee_cents ? <MoneyRow label="Pick fee" value={money(o.pick_fee_cents)} /> : null}
+        {o.pick_fee_cents ? <MoneyRow label={o.requires_livestock_hauler ? 'Livestock hauler fee' : 'Pick fee'} value={money(o.pick_fee_cents)} /> : null}
         <MoneyRow label="Service fee" value={money(o.service_fee_cents)} />
         <MoneyRow label="Tip" value={money(o.tip_cents)} />
         {o.tax_cents ? <MoneyRow label="Sales tax" value={money(o.tax_cents)} /> : null}

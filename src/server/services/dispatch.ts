@@ -31,7 +31,10 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
               o.subtotal_cents, o.service_fee_cents, f.payout_commission_rate, o.scheduled_window_start, o.scheduled_window_end, o.ready_at,
               split_part(o.delivery_address, ',', 2) as delivery_area, f.name as farm_name, f.address as farm_address, ${geoJson('f.location')} as farm_location,
               case when $2::float8 is null then null else round((st_distance(f.location, st_makepoint($3, $2)::geography) / 1609.344)::numeric, 1) end as miles_to_farm,
-              app.worker_block_reason($1, o.requires_cold_chain, o.total_estimated_weight_lbs, o.mode) as blocked_reason
+              o.livestock_fulfillment, o.requires_livestock_hauler,
+              (select coalesce(json_agg(la.ear_tag order by la.ear_tag), '[]') from livestock_animals la where la.reserved_order_id = o.id) as ear_tags,
+              coalesce(app.worker_block_reason($1, o.requires_cold_chain, o.total_estimated_weight_lbs, o.mode),
+                       app.livestock_block_reason($1, o.requires_livestock_hauler)) as blocked_reason
          from orders o join farms f on f.id = o.farm_id
          join payments p on p.order_id = o.id and p.status in ('requires_capture', 'succeeded')
         where o.driver_id is null and o.batch_route_id is null and o.status in ('pending', 'preparing', 'ready_for_pickup')

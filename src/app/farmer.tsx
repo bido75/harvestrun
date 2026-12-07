@@ -2,9 +2,14 @@ import { ChatPanel } from '@/components/chat';
 import { RateCard } from '@/components/safety';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Image, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { DeviceAiCard, FarmInsightsCard, VoiceCopilot } from '@/components/ai';
+import { AnimalPhoto, AnimalStatusBadge, CutSheetSummary, animalPriceLabel, harvestLabel } from '@/components/livestock';
+import { FULFILLMENT_LABEL, MANUAL_ANIMAL_STATUSES, ANIMAL_STATUS_LABEL, SPECIES_LABEL, ageLabel } from '@/domain/livestock';
+import { estimatedDressedLbs, LIVESTOCK } from '@/domain/pricing';
+import type { AnimalSpecies, AnimalStatus } from '@/domain/types';
+import { takePhoto } from '@/lib/device';
 import { NotificationsCard } from '@/components/notifications';
 import { Badge, Button, Card, Chip, Columns, Divider, Empty, Field, Grid, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { WalletCard } from '@/components/wallet-card';
@@ -40,7 +45,7 @@ export default function FarmerConsole() {
       </Row>
       {farms.length > 1 ? <Row wrap>{farms.map((f) => <Chip key={f.id} label={f.name} on={f.id === farm.id} onPress={() => setFarmId(f.id)} />)}</Row> : null}
       {!ob.can_accept_orders ? <Notice tone="amber">Finish payouts, food safety, WPS and insurance; customers see your farm once it is approved.</Notice> : null}
-      <Segmented value={tab} onChange={setTab} options={[{ value: 'orders', label: 'Orders' }, { value: 'inventory', label: 'Inventory' }, { value: 'shifts', label: 'Shifts' }, { value: 'payouts', label: 'Payouts' }]} />
+      <Segmented value={tab} onChange={setTab} options={[{ value: 'orders', label: 'Orders' }, { value: 'inventory', label: 'Live Herd & Harvest' }, { value: 'shifts', label: 'Shifts' }, { value: 'payouts', label: 'Payouts' }]} />
       {tab === 'orders' ? <Orders farmId={farm.id} /> : null}
       {tab === 'inventory' ? <Inventory farmId={farm.id} meatVerified={farm.meat_verified} /> : null}
       {tab === 'shifts' ? <Shifts farmId={farm.id} canPost={ob.can_post_shifts} /> : null}
@@ -77,7 +82,9 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
   const [weights, setWeights] = useState<Record<string, string>>({});
   const [qr, setQr] = useState<string | null>(null);
   const [subFor, setSubFor] = useState<string | null>(null);
-  const variable = o.items.filter((i) => i.is_variable_weight);
+  // Lines weighed before capture: variable-weight meat, and butchered animals (final dressed weight).
+  const variable = o.items.filter((i) => i.is_variable_weight || i.est_dressed_weight_lbs != null);
+  const hasAnimals = o.items.some((i) => i.ear_tag);
   const post = (action: string, body: object = {}) => run(action, () => api.post(`/api/orders/${o.id}/${action}`, body));
   const showQr = async () => { const d = await run('qr', () => api.get<Order>(`/api/orders/${o.id}`)); if (d?.pickup_qr_token) setQr(d.pickup_qr_token); };
   return (
@@ -87,12 +94,25 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
         <Badge tone={o.status === 'cancelled' ? 'red' : o.status === 'delivered' ? 'green' : 'amber'}>{STATUS_LABEL[o.status as keyof typeof STATUS_LABEL] ?? o.status}</Badge>
       </Row>
       <P small muted>{MODE_LABEL[o.mode]}{o.scheduled_window_start ? ` · ${timeRange(o.scheduled_window_start, o.scheduled_window_end!)}` : ''} · {new Date(o.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</P>
-      {o.requires_cold_chain ? <Badge tone="cold">❄️ Keep ≤ 40°F · driver must log temp</Badge> : null}
-      {o.items.map((i) => (
+      <Row wrap gap={6}>
+        {o.livestock_fulfillment ? <Badge tone={o.livestock_fulfillment === 'butcher_delivery' ? 'cold' : 'amber'}>{o.livestock_fulfillment === 'butcher_delivery' ? '🔪' : '🛻'} {FULFILLMENT_LABEL[o.livestock_fulfillment]}</Badge> : null}
+        {o.requires_cold_chain ? <Badge tone="cold">❄️ Keep ≤ 40°F · driver must log temp</Badge> : null}
+      </Row>
+      {o.bill_of_sale ? <P small muted>📜 Bill of sale: {o.bill_of_sale.buyer_name}, {o.bill_of_sale.buyer_address} · {o.bill_of_sale.ear_tags.map((t) => `#${t}`).join(', ')} · {new Date(o.bill_of_sale.accepted_at).toLocaleDateString()}</P> : null}
+      {o.items.map((i) => i.ear_tag ? (
+        <View key={i.id} style={{ gap: 4 }}>
+          <MoneyRow label={`${i.emoji ?? ''} Tag #${i.ear_tag} · ${i.breed ?? i.name}${i.live_weight_lbs ? ` · ${i.live_weight_lbs} lb live` : ''}`} value={money(i.final_line_total_cents)} />
+          <CutSheetSummary sheet={i.cut_sheet} />
+          {i.est_dressed_weight_lbs != null && ['pending', 'preparing'].includes(o.status) ? (
+            <Field cream label={`Final dressed weight (lb) · est. ${i.est_dressed_weight_lbs} lb · processing ${money(LIVESTOCK.PROCESSING_PER_DRESSED_LB_CENTS)}/lb + ${money(LIVESTOCK.PROCESSING_BASE_CENTS)}`}
+              value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
+          ) : i.final_dressed_weight_lbs != null ? <P small muted>Dressed {i.final_dressed_weight_lbs} lb · processing {money(i.processing_fee_cents ?? 0)}</P> : null}
+        </View>
+      ) : (
         <View key={i.id}>
           <MoneyRow label={`${i.emoji ?? ''} ${i.name} × ${i.quantity}${i.is_variable_weight ? ` · est ${i.estimated_weight_lbs} lb` : ''}`} value={money(i.final_line_total_cents)} />
           {i.is_variable_weight && ['pending', 'preparing'].includes(o.status) ? (
-            <Field label={`Final weight (lb) · ${money(i.unit_price_cents)}/lb`} value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
+            <Field cream label={`Final weight (lb) · ${money(i.unit_price_cents)}/lb`} value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
           ) : i.final_weight_lbs ? <P small muted>Weighed {i.final_weight_lbs} lb</P> : null}
           {i.substitution_status === 'proposed' ? <Badge tone="amber">Waiting for the customer (10 min)</Badge>
             : i.substitution_status === 'approved' ? <P small muted>✓ Change approved{i.substitute_name ? `: ${i.substitute_name}` : ''}</P>
@@ -108,7 +128,7 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       <Row wrap>
         {o.status === 'pending' ? <Button small title="Start preparing" busy={busy === 'start-prep'} onPress={() => post('start-prep')} /> : null}
         {['pending', 'preparing'].includes(o.status) ? (
-          <Button small title={variable.length ? 'Weigh, charge & mark ready' : 'Charge & mark ready'} busy={busy === 'ready'}
+          <Button small title={hasAnimals ? (variable.length ? 'Finalize Weight & Generate Pickup QR' : 'Charge & Generate Pickup QR') : variable.length ? 'Weigh, charge & mark ready' : 'Charge & mark ready'} busy={busy === 'ready'}
             disabled={variable.some((i) => !(Number(weights[i.id]) > 0))}
             onPress={() => post('ready', { weights: variable.map((i) => ({ order_item_id: i.id, final_weight_lbs: Number(weights[i.id]) })) })} />
         ) : null}
@@ -118,7 +138,7 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       {qr ? (
         <View style={{ alignItems: 'center', padding: 12, backgroundColor: '#fff', borderRadius: 12, gap: 6 }}>
           <QRCode value={qr} size={200} />
-          <P small muted>Driver scans this at pickup. Code: {qr.slice(0, 6)}…</P>
+          <P small muted>Driver scans this at pickup. Pickup token <P small style={{ fontWeight: '800', letterSpacing: 1 }}>{qr.slice(0, 6).toUpperCase()}</P>{hasAnimals ? ` · lot ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} → ${o.customer_name}` : ''}</P>
         </View>
       ) : null}
       {o.status !== 'cancelled' ? <Row wrap><ChatPanel orderId={o.id} title="Message customer or driver" /></Row> : null}
@@ -184,7 +204,9 @@ function Inventory({ farmId, meatVerified }: { farmId: string; meatVerified: boo
   if (!farm) return <Loading />;
   return (
     <View style={{ gap: 12 }}>
-      <Row><Button small title="+ Add item" onPress={() => edit()} /></Row>
+      <HerdManager farmId={farmId} animals={farm.items.filter((i) => i.animal)} />
+      <H3>🧺 Fresh harvest, butcher boxes, dairy & eggs</H3>
+      <Row><Button small title="+ Add produce or product" onPress={() => edit()} /></Row>
       {error ? <Notice>{error}</Notice> : null}
       {editing ? (
         <Card>
@@ -206,10 +228,10 @@ function Inventory({ farmId, meatVerified }: { farmId: string; meatVerified: boo
         </Card>
       ) : null}
       <Grid min={300}>
-        {farm.items.map((i) => (
+        {farm.items.filter((i) => !i.animal).map((i) => (
           <Card key={i.id} tone={i.is_available ? undefined : 'alt'}>
             <Row style={{ justifyContent: 'space-between' }}><H3>{i.emoji} {i.name}</H3>{i.is_available ? <Badge>Live</Badge> : <Badge tone="gray">Paused</Badge>}</Row>
-            <P small muted>{money(i.unit_price_cents)} / {i.unit}{i.is_variable_weight ? ` · ~${i.estimated_weight_lbs} lb` : ''} · prep {i.prep_lead_minutes} min</P>
+            <P small muted>{money(i.unit_price_cents)} / {i.unit}{i.is_variable_weight ? ` · ~${i.estimated_weight_lbs} lb` : ''} · prep {i.prep_lead_minutes} min{harvestLabel(i.harvested_at) ? ` · ${harvestLabel(i.harvested_at)}` : ''}</P>
             <Row wrap>
               <Button small variant="secondary" title="−" onPress={() => patch(i.id, { stock_quantity: Math.max(0, i.stock_quantity - 1) })} />
               <P style={{ fontWeight: '700' }}>{i.stock_quantity} in stock</P>
@@ -218,11 +240,104 @@ function Inventory({ farmId, meatVerified }: { farmId: string; meatVerified: boo
             <Row wrap>
               <Button small variant="secondary" title={i.is_available ? 'Pause' : 'Resume'} busy={busy === `p${i.id}`} onPress={() => patch(i.id, { is_available: !i.is_available })} />
               <Button small variant="secondary" title="Edit" onPress={() => edit(i)} />
+              {i.category === 'produce' ? <Button small variant="secondary" title="🌅 Picked today" busy={busy === `p${i.id}`} onPress={() => patch(i.id, { harvested_now: true })} /> : null}
               <Button small variant="ghost" title="Archive" onPress={() => patch(i.id, { archived: true })} />
             </Row>
           </Card>
         ))}
       </Grid>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Live herd manager: list individual animals by ear tag and move them between Available / Reserved / In processing.
+const SPECIES: AnimalSpecies[] = ['goat', 'lamb', 'sheep', 'cattle', 'pig', 'poultry'];
+const BLANK_ANIMAL = { ear_tag: '', species: 'goat' as AnimalSpecies, breed: '', sex: '', age: '', live: '', yield: '47', basis: 'per_head' as 'per_head' | 'per_lb_live', price: '',
+  photo: null as string | null, photoUri: null as string | null, path: 'custom_exempt' as 'custom_exempt' | 'usda_plant', butcher: true, live_pickup: true, description: '' };
+
+function HerdManager({ farmId, animals }: { farmId: string; animals: Item[] }) {
+  const { run, busy, error } = useAction();
+  const [editing, setEditing] = useState<string | 'new' | null>(null);
+  const [a, setA] = useState(BLANK_ANIMAL);
+  const edit = (i?: Item) => {
+    setEditing(i ? i.id : 'new');
+    const x = i?.animal;
+    setA(x ? { ear_tag: x.ear_tag, species: x.species, breed: x.breed, sex: x.sex ?? '', age: x.age_months != null ? String(x.age_months) : '', live: String(x.live_weight_lbs), yield: String(x.dressed_yield_pct),
+      basis: x.price_basis, price: ((x.price_basis === 'per_lb_live' && x.price_per_lb_live_cents ? x.price_per_lb_live_cents : i!.unit_price_cents) / 100).toFixed(2), photo: null, photoUri: null,
+      path: x.slaughter_path, butcher: x.allows_butcher_delivery, live_pickup: x.allows_live_pickup, description: i!.description ?? '' } : BLANK_ANIMAL);
+  };
+  const live = Number(a.live), yieldPct = Number(a.yield), price = Number(a.price);
+  const headPrice = a.basis === 'per_lb_live' ? price * live : price;
+  const valid = a.ear_tag.trim() && a.breed.trim() && live > 0 && price > 0 && yieldPct >= 30 && yieldPct <= 75 && (a.butcher || a.live_pickup);
+  const shoot = async () => {
+    const uri = await takePhoto(); if (!uri) return;
+    const id = await run('photo', () => api.upload('livestock_photo', uri));
+    if (id) setA((v) => ({ ...v, photo: id, photoUri: uri }));
+  };
+  const save = async () => {
+    const body = { ear_tag: a.ear_tag.trim(), species: a.species, breed: a.breed.trim(), sex: a.sex.trim() || null, age_months: a.age ? Number(a.age) : null, live_weight_lbs: live,
+      dressed_yield_pct: yieldPct, price_basis: a.basis, price_cents: Math.round(price * 100), photo_upload_id: a.photo, slaughter_path: a.path,
+      allows_butcher_delivery: a.butcher, allows_live_pickup: a.live_pickup, description: a.description.trim() || null };
+    const ok = await run('save-animal', () => (editing === 'new' ? api.post(`/api/farms/${farmId}/animals`, body) : api.put(`/api/animals/${editing}`, body)));
+    if (ok !== undefined) setEditing(null);
+  };
+  const setStatus = (id: string, status: AnimalStatus) => run(`s${id}`, () => api.patch(`/api/animals/${id}`, { status }));
+  return (
+    <View style={{ gap: 12 }}>
+      <Row style={{ justifyContent: 'space-between' }} wrap>
+        <H3>🐐 Live herd · {animals.filter((x) => x.animal?.status === 'available').length} available</H3>
+        <Button small title="+ List a live animal" onPress={() => edit()} />
+      </Row>
+      {error ? <Notice>{error}</Notice> : null}
+      {editing ? (
+        <Card>
+          <H3>{editing === 'new' ? 'New live animal' : 'Edit animal'}</H3>
+          <Row wrap>
+            <Field label="Ear tag / lot ID" value={a.ear_tag} onChangeText={(v) => setA({ ...a, ear_tag: v })} placeholder="G-104" autoCapitalize="characters" maxLength={24} />
+            <Field label="Breed" value={a.breed} onChangeText={(v) => setA({ ...a, breed: v })} placeholder="Boer Cross" />
+            <Field label="Sex / class (optional)" value={a.sex} onChangeText={(v) => setA({ ...a, sex: v })} placeholder="Buckling" />
+          </Row>
+          <Row wrap>{SPECIES.map((x) => <Chip key={x} label={SPECIES_LABEL[x]} on={a.species === x} onPress={() => setA({ ...a, species: x })} />)}</Row>
+          <Row wrap>
+            <Field cream label="Live weight (lb)" value={a.live} onChangeText={(v) => setA({ ...a, live: v })} keyboardType="decimal-pad" />
+            <Field label="Dressed yield %" value={a.yield} onChangeText={(v) => setA({ ...a, yield: v })} keyboardType="decimal-pad" />
+            <Field label="Age (months, optional)" value={a.age} onChangeText={(v) => setA({ ...a, age: v })} keyboardType="number-pad" />
+          </Row>
+          <Row wrap><Chip label="Price per head" on={a.basis === 'per_head'} onPress={() => setA({ ...a, basis: 'per_head' })} /><Chip label="$ per lb live weight" on={a.basis === 'per_lb_live'} onPress={() => setA({ ...a, basis: 'per_lb_live' })} /></Row>
+          <Field cream label={a.basis === 'per_head' ? 'Price per head ($)' : 'Price per lb live weight ($)'} value={a.price} onChangeText={(v) => setA({ ...a, price: v })} keyboardType="decimal-pad" />
+          {live > 0 && price > 0 ? <P small muted>Buyers see {money(Math.round(headPrice * 100))} for this animal · ~{estimatedDressedLbs(live, yieldPct || 47)} lb dressed meat</P> : null}
+          <Row wrap><Chip label="Custom-exempt butcher" on={a.path === 'custom_exempt'} onPress={() => setA({ ...a, path: 'custom_exempt' })} /><Chip label="USDA-inspected plant" on={a.path === 'usda_plant'} onPress={() => setA({ ...a, path: 'usda_plant' })} /></Row>
+          <ToggleRow label="Offer butcher, chill & cold-chain delivery" value={a.butcher} onChange={(v) => setA({ ...a, butcher: v })} />
+          <ToggleRow label="Offer live animal pickup (gig livestock hauler)" value={a.live_pickup} onChange={(v) => setA({ ...a, live_pickup: v })} />
+          <Field label="Notes for buyers (optional)" value={a.description} onChangeText={(v) => setA({ ...a, description: v })} placeholder="Weaned on pasture and browse" />
+          <Row wrap>
+            <Button small variant="secondary" title={a.photo ? '📷 Photo added · retake' : '📷 Add a photo'} busy={busy === 'photo'} onPress={shoot} />
+            {a.photoUri ? <Image source={{ uri: a.photoUri }} style={{ width: 56, height: 56, borderRadius: 8 }} /> : null}
+          </Row>
+          <Row><Button title="Save animal" busy={busy === 'save-animal'} disabled={!valid} onPress={save} /><Button variant="ghost" title="Cancel" onPress={() => setEditing(null)} /></Row>
+        </Card>
+      ) : null}
+      {animals.length === 0 ? <Empty>No live animals listed. Add one so customers can pick theirs by ear tag.</Empty> : (
+        <Grid min={260}>
+          {animals.map((i) => {
+            const x = i.animal!;
+            const locked = !!x.reserved_order_id || x.status === 'sold';
+            return (
+              <Card key={i.id} tone={x.status === 'available' ? undefined : 'alt'}>
+                <AnimalPhoto animal={x} size={90} />
+                <Row style={{ justifyContent: 'space-between' }}><H3>#{x.ear_tag} {x.breed}</H3><AnimalStatusBadge status={x.status} /></Row>
+                <P small muted>{[x.sex, ageLabel(x.age_months), `${x.live_weight_lbs} lb live`, `~${x.est_dressed_weight_lbs} lb dressed`].filter(Boolean).join(' · ')}</P>
+                <P small>{animalPriceLabel(i)} · {x.slaughter_path === 'usda_plant' ? 'USDA plant' : 'Custom-exempt'}</P>
+                {locked ? <P small muted>{x.status === 'sold' ? 'Sold' : 'Tied to a customer order'}: it moves with the order.</P> : (
+                  <Segmented value={x.status} onChange={(v) => setStatus(i.id, v)} options={MANUAL_ANIMAL_STATUSES.map((st) => ({ value: st, label: ANIMAL_STATUS_LABEL[st] }))} />
+                )}
+                {x.status === 'available' ? <Row wrap><Button small variant="secondary" title="Edit" onPress={() => edit(i)} /><Button small variant="ghost" title="Archive" busy={busy === `a${i.id}`} onPress={() => run(`a${i.id}`, () => api.patch(`/api/items/${i.id}`, { archived: true }))} /></Row> : null}
+              </Card>
+            );
+          })}
+        </Grid>
+      )}
     </View>
   );
 }

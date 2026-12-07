@@ -83,9 +83,9 @@ export function canTransition(from: OrderStatus, to: OrderStatus): string | null
 }
 
 export const ORDER_STEPS: { status: OrderStatus; label: string }[] = [
-  { status: 'pending', label: 'Pending' },
-  { status: 'preparing', label: 'Preparing / Butchering' },
-  { status: 'ready_for_pickup', label: 'Ready for Pickup' },
-  { status: 'in_transit', label: 'In Transit (Cold-Chain Verified)' },
-  { status: 'delivered', label: 'Delivered' },
+  { status: 'pending', label: 'Order & Ownership Confirmed' },
+  { status: 'preparing', label: 'Harvesting / Butchering & Weighing' },
+  { status: 'ready_for_pickup', label: 'Ready for Pickup (QR Generated)' },
+  { status: 'in_transit', label: 'In Transit (≤ 40°F Verified)' },
+  { status: 'delivered', label: 'Delivered (Photo Proof)' },
 ];

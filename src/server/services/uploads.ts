@@ -5,7 +5,7 @@ import { getObject, putObject, storageKind } from '../providers/storage';
 
 const MIME: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'application/pdf': 'pdf' };
 const MAX_BYTES = 10 * 1024 * 1024;
-export const UPLOAD_KINDS = ['cooler_verification', 'cooler_pickup', 'delivery_proof', 'compliance_doc', 'selfie', 'chat_image', 'substitution', 'other'] as const;
+export const UPLOAD_KINDS = ['cooler_verification', 'cooler_pickup', 'delivery_proof', 'compliance_doc', 'selfie', 'chat_image', 'substitution', 'livestock_photo', 'other'] as const;
 export type UploadKind = (typeof UPLOAD_KINDS)[number];
 
 function sniff(buf: Buffer): string | null {
@@ -49,6 +49,7 @@ export async function readUpload(userId: string, uploadId: string) {
                or exists (select 1 from orders o join farms f on f.id = o.farm_id
                            where (o.cooler_photo_upload_id = u.id or o.delivery_photo_upload_id = u.id)
                              and $2 in (o.customer_id, o.driver_id, f.owner_id))
+               or exists (select 1 from livestock_animals la where la.photo_upload_id = u.id)
                or exists (select 1 from masked_messages m join masked_threads t on t.id = m.thread_id
                            where m.upload_id = u.id and $2 = any(t.participants))) as allowed
          from uploads u where u.id = $1`,

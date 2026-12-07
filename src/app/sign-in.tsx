@@ -100,7 +100,7 @@ export default function SignIn() {
         </Card>
         <Card tone="alt">
           <Row wrap><Badge tone="gray">Demo accounts</Badge></Row>
-          <P small muted>jordan@ (customer), sam@ and lea@ (farmers), marcus@ and ana@ (workers), admin@ — all at demo.harvestrun.app. Password is the SEED_DEMO_PASSWORD in your .env, or use “Email code”.</P>
+          <P small muted>jordan@ (customer), sam@ and lea@ (farmers), marcus@, ana@ and ray@ (workers; ray@ has a pickup truck for live-animal hauls), admin@ — all at demo.harvestrun.app. Password is the SEED_DEMO_PASSWORD in your .env, or use “Email code”.</P>
         </Card>
       </View>
     </Screen>

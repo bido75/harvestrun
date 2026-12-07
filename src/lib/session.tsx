@@ -3,6 +3,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, auth } from './api';
 import { useRealtime } from './realtime';
 import { invalidateAll } from './use-api';
+import type { CutSheet } from '@/domain/livestock';
+import type { LivestockFulfillment } from '@/domain/pricing';
 
 export type Role = 'customer' | 'farmer' | 'gig_worker' | 'admin';
 
@@ -22,7 +24,9 @@ export interface Me {
   payments_provider: 'stripe' | 'ledger';
 }
 
-export interface Cart { farm_id: string | null; lines: Record<string, number> }
+/** Buyer choices for live animals in the cart: one fulfillment for the order, a cut sheet per animal. */
+export interface CartLivestock { fulfillment: LivestockFulfillment; bill_of_sale_accepted: boolean; cut_sheets: Record<string, CutSheet> }
+export interface Cart { farm_id: string | null; lines: Record<string, number>; livestock?: CartLivestock | null }
 
 interface Session {
   status: 'loading' | 'signed_out' | 'signed_in';
@@ -32,6 +36,8 @@ interface Session {
   signOut: () => Promise<void>;
   cart: Cart;
   setQty: (farmId: string, itemId: string, qty: number) => void;
+  /** Lock one animal (by its listing id) into the cart with the buyer's fulfillment choice and cut sheet. */
+  selectAnimal: (farmId: string, itemId: string, choice: { fulfillment: LivestockFulfillment; bill_of_sale_accepted: boolean; cut_sheet: CutSheet | null }) => void;
   setCart: (c: Cart) => void;
   clearCart: () => void;
 }
@@ -73,9 +79,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     cart,
     setQty: (farm, item, qty) => setCart((c) => {
       // One farm per order: switching farms starts a fresh cart.
-      const lines = c.farm_id === farm ? { ...c.lines } : {};
+      const same = c.farm_id === farm;
+      const lines = same ? { ...c.lines } : {};
       if (qty <= 0) delete lines[item]; else lines[item] = qty;
-      return { farm_id: Object.keys(lines).length ? farm : null, lines };
+      let livestock = same ? c.livestock ?? null : null;
+      if (livestock && qty <= 0 && livestock.cut_sheets[item]) {
+        const cut_sheets = { ...livestock.cut_sheets }; delete cut_sheets[item];
+        livestock = { ...livestock, cut_sheets };
+      }
+      return { farm_id: Object.keys(lines).length ? farm : null, lines, livestock: Object.keys(lines).length ? livestock : null };
+    }),
+    selectAnimal: (farm, item, choice) => setCart((c) => {
+      const same = c.farm_id === farm;
+      const lines = { ...(same ? c.lines : {}), [item]: 1 };
+      const prev = same ? c.livestock : null;
+      const cut_sheets = { ...(prev && prev.fulfillment === choice.fulfillment ? prev.cut_sheets : {}) };
+      if (choice.cut_sheet) cut_sheets[item] = choice.cut_sheet; else delete cut_sheets[item];
+      return { farm_id: farm, lines, livestock: { fulfillment: choice.fulfillment, bill_of_sale_accepted: choice.bill_of_sale_accepted, cut_sheets } };
     }),
     setCart,
     clearCart: () => setCart({ farm_id: null, lines: {} }),
