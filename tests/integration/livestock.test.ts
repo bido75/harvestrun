@@ -132,7 +132,11 @@ describe('live livestock in the marketplace', () => {
     const gig = f.json.available.find((g: any) => g.id === live.id);
     expect(gig.blocked_reason).toMatch(/pickup truck/);
     expect(gig.ear_tags).toEqual(['G-108']);
-    expect((await act('claim', live.id, T.marcus)).status).toBe(422);
+    // Marcus may also be at his 3-delivery limit from other suites, so assert only that the claim is refused,
+    // then hit the DB guard directly: it refuses an SUV driver regardless of the API path.
+    expect((await act('claim', live.id, T.marcus)).status).not.toBe(200);
+    await expect(sql('update orders set driver_id = $2 where id = $1', [live.id, IDS.marcus])).rejects.toThrow(/pickup truck/);
+    expect((await sql('select driver_id from orders where id = $1', [live.id]))[0].driver_id).toBeNull();
     const rf = await call(feed.GET, 'GET', '/api/worker/feed', { token: T.ray, query: SHEPHERD });
     expect(rf.json.available.find((g: any) => g.id === live.id).blocked_reason).toBeNull();
     const c = await act('claim', live.id, T.ray);
