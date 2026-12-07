@@ -130,3 +130,29 @@ update users set w9_status = 'submitted', w9_legal_name = full_name, w9_tax_clas
  where id in ('a0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000005') and w9_status = 'not_started';
 update users set w9_status = 'submitted', w9_legal_name = full_name, w9_tax_classification = 'llc', w9_tin_last4 = '0000', w9_signed_at = now()
  where id in ('a0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000003') and w9_status = 'not_started';
+
+-- Module 7 (0012): admin sub-roles. The demo admin is a super admin; three more demo admins show the other roles.
+insert into users (id, email, phone, full_name, email_verified_at) values
+  ('a0000000-0000-4000-8000-00000000000a', 'compliance@demo.harvestrun.app', '+15555550110', 'Casey Compliance', now()),
+  ('a0000000-0000-4000-8000-00000000000b', 'dispatch@demo.harvestrun.app',   '+15555550111', 'Devon Dispatch',   now()),
+  ('a0000000-0000-4000-8000-00000000000c', 'support@demo.harvestrun.app',    '+15555550112', 'Sky Support',      now())
+on conflict (id) do nothing;
+insert into user_roles (user_id, role) values
+  ('a0000000-0000-4000-8000-00000000000a', 'admin'),
+  ('a0000000-0000-4000-8000-00000000000b', 'admin'),
+  ('a0000000-0000-4000-8000-00000000000c', 'admin')
+on conflict do nothing;
+insert into admin_roles (user_id, sub_role) values
+  ('a0000000-0000-4000-8000-000000000009', 'super_admin'),
+  ('a0000000-0000-4000-8000-00000000000a', 'compliance_officer'),
+  ('a0000000-0000-4000-8000-00000000000b', 'dispatch_ops'),
+  ('a0000000-0000-4000-8000-00000000000c', 'support_agent')
+on conflict do nothing;
+
+-- Seeded drivers have verified auto insurance and licences on file (placeholder policy numbers).
+update worker_profiles set insurance_policy_number = 'DEMO-AUTO-0004', insurance_expires_at = (current_date + interval '200 days')::date, insurance_status = 'approved',
+       license_expires_at = (current_date + interval '3 years')::date, license_status = 'approved'
+ where user_id = 'a0000000-0000-4000-8000-000000000004' and insurance_policy_number is null;
+update worker_profiles set insurance_policy_number = 'DEMO-AUTO-0005', insurance_expires_at = (current_date + interval '20 days')::date, insurance_status = 'approved',
+       license_expires_at = (current_date + interval '2 years')::date, license_status = 'approved'
+ where user_id = 'a0000000-0000-4000-8000-000000000005' and insurance_policy_number is null;

@@ -1,10 +1,10 @@
+// Overview (the first console's review queues and live board) and user search, now inside the RBAC'd admin shell.
 import { useState } from 'react';
 import { Image, Linking, View } from 'react-native';
-import { AiConsole } from '@/components/ai';
-import { Badge, Button, Card, Chip, Empty, Field, Grid, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen, Segmented } from '@/components/ui';
+import { Badge, Button, Card, Chip, Empty, Field, Grid, H3, Loading, MoneyRow, Notice, P, Row } from '@/components/ui';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { ago, money, STATUS_LABEL } from '@/lib/format';
-import { useAction } from '@/lib/hooks';
+import { useAdminAction } from './shell';
 import { useApi } from '@/lib/use-api';
 
 type Queues = {
@@ -24,22 +24,11 @@ type Live = { orders: { id: string; status: string; farm_name: string; customer_
   shifts: { id: string; title: string; status: string; farm_name: string; worker_name: string | null; start_time: string }[];
   ledger: { platform_net_cents: number; owed_pending_cents: number; paid_out_cents: number }; failed_transfers: { id: string; kind: string; amount_cents: number; last_error: string }[] };
 
-export default function Admin() {
-  const [tab, setTab] = useState<'queues' | 'live' | 'users' | 'ai'>('queues');
-  return (
-    <Screen>
-      <H1>Operations</H1>
-      <Segmented value={tab} onChange={setTab} options={[{ value: 'queues', label: 'Review queues' }, { value: 'live', label: 'Live board' }, { value: 'users', label: 'Users' }, { value: 'ai', label: 'AI' }]} />
-      {tab === 'queues' ? <ReviewQueues /> : tab === 'live' ? <LiveBoard /> : tab === 'ai' ? <AiConsole /> : <Users />}
-    </Screen>
-  );
-}
-
 const fileButton = (id: string | null) => (id ? <Button small variant="secondary" title="Open file" onPress={() => Linking.openURL(api.fileUrl(id))} /> : null);
 
-function ReviewQueues() {
+export function ReviewQueues() {
   const { data } = useApi<Queues>('/api/admin/queues');
-  const { run, busy, error } = useAction();
+  const { run, busy, error } = useAdminAction();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [refund, setRefund] = useState<Record<string, string>>({});
   if (!data) return <Loading />;
@@ -175,9 +164,9 @@ function ReviewQueues() {
   );
 }
 
-function LiveBoard() {
+export function LiveBoard() {
   const { data } = useApi<Live>('/api/admin/live');
-  const { run, busy, error } = useAction();
+  const { run, busy, error } = useAdminAction();
   const [amount, setAmount] = useState<Record<string, string>>({});
   if (!data) return <Loading />;
   return (
@@ -214,10 +203,10 @@ function LiveBoard() {
   );
 }
 
-function Users() {
+export function Users() {
   const [q, setQ] = useState('');
   const { data } = useApi<{ id: string; email: string; full_name: string; is_suspended: boolean; roles: string[] }[]>(`/api/admin/users?q=${encodeURIComponent(q)}`);
-  const { run, busy } = useAction();
+  const { run, busy } = useAdminAction();
   return (
     <View style={{ gap: 12 }}>
       <Field label="Search by name or email" value={q} onChangeText={setQ} autoCapitalize="none" />

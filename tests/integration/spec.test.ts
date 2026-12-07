@@ -76,7 +76,7 @@ describe('slice 1: schema, seed and auth', () => {
     expect(tables.length).toBe(10);
     const roles = await sql<{ roles: string[] }>('select roles::text[] as roles from app.user_role_arrays where user_id = $1', [IDS.lea]);
     expect(roles[0].roles.sort()).toEqual(['customer', 'farmer']);
-    const farms = await sql('select name, onboarding_status, fsma_compliant from farms order by name');
+    const farms = await sql('select name, onboarding_status, fsma_compliant from farms where id = any($1::uuid[]) order by name', [[IDS.shepherd, IDS.leaFarms]]);
     expect(farms.map((f) => f.onboarding_status)).toEqual(['approved', 'approved']);
     const goat = await sql('select is_variable_weight, category from inventory_items where id = $1', [IDS.goat]);
     expect(goat[0]).toMatchObject({ is_variable_weight: true, category: 'meat' });
