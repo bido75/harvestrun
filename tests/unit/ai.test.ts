@@ -193,9 +193,10 @@ describe('gemma engine (hosted Gemma on the Gemini API)', () => {
     process.env.GEMINI_API_KEY = 'test-key';
     process.env.GEMINI_TIMEOUT_MS = '300';
     process.env.GEMINI_RETRY_DELAY_MS = '10';
+    process.env.GEMINI_MODEL_DEEP = 'gemma-4-31b-it';
     delete process.env.AI_BASE_URL;
   });
-  afterAll(() => { server.closeAllConnections(); server.close(); for (const k of ['GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_TIMEOUT_MS', 'GEMINI_RETRY_DELAY_MS', 'AI_BASE_URL', 'AI_TIMEOUT_MS']) delete process.env[k]; });
+  afterAll(() => { server.closeAllConnections(); server.close(); for (const k of ['GEMINI_BASE_URL', 'GEMINI_API_KEY', 'GEMINI_TIMEOUT_MS', 'GEMINI_RETRY_DELAY_MS', 'GEMINI_MODEL_DEEP', 'AI_BASE_URL', 'AI_TIMEOUT_MS']) delete process.env[k]; });
   const schema = z.object({ ok: z.boolean() });
   const text = (t: string) => ({ json: { modelVersion: 'gemma-4-31b-it', candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text: t }] } }] } });
 

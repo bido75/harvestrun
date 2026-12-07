@@ -31,7 +31,7 @@ The server tries two providers in order. If one is missing, fails, times out or 
 3. Restart `expo start`, because env vars load at startup.
 4. Check Admin → AI. "Google Gemini API (hosted Gemma)" should show Reachable with ✓ next to each model.
 
-Default models: `gemma-4-26b-a4b-it` for fast, vision and tools, and `gemma-4-31b-it` for deep. Override them with `GEMINI_MODEL_*`. Each hosted call has a 25 s budget (`GEMINI_TIMEOUT_MS`). When Google answers "high demand" (HTTP 429/503), the app retries once, then switches to the backup model (`GEMINI_MODEL_FALLBACK`, 26B by default) within the same budget. Hosted Gemma also reads PDF compliance documents, which the local path can't.
+Default model: `gemma-4-26b-a4b-it` for every role. `gemma-4-31b-it` was often too slow or busy on the free tier in live tests, so set `GEMINI_MODEL_DEEP=gemma-4-31b-it` only on a paid tier. Admin evidence review gets a 45 s budget. Override them with `GEMINI_MODEL_*`. Each hosted call has a 25 s budget (`GEMINI_TIMEOUT_MS`). When Google answers "high demand" (HTTP 429/503), the app retries once, then switches to the backup model (`GEMINI_MODEL_FALLBACK`, 26B by default) within the same budget. Hosted Gemma also reads PDF compliance documents, which the local path can't.
 
 ### Local server (Ollama)
 

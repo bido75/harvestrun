@@ -250,6 +250,9 @@ const evidenceSchema = z.object({
   extracted: z.object({ inspection_number: z.string().max(60).nullish(), establishment_name: z.string().max(200).nullish(), expires_on: z.string().max(40).nullish() }).optional(),
 });
 
+/** Admin evidence review reads full documents and photos and nobody is waiting at a pickup, so it gets a longer budget. */
+const REVIEW_TIMEOUT_MS = 45_000;
+
 export async function reviewEvidence(adminId: string, input: { dispute_id?: string; compliance_doc_id?: string }) {
   if (input.compliance_doc_id) {
     const d = await asService((c) => one<{ id: string; doc_type: string; inspection_number: string | null; upload_id: string | null; farm_name: string; farm_usda: string | null }>(c,
@@ -258,7 +261,7 @@ export async function reviewEvidence(adminId: string, input: { dispute_id?: stri
     if (!d) throw notFound('Compliance document');
     const img = await loadImage(d.upload_id, { allowPdf: true });
     const r = img
-      ? await chatJson({ role: 'deep', schema: evidenceSchema, images: [img], system: 'You help an admin review farm food-safety paperwork. Answer with JSON only.',
+      ? await chatJson({ role: 'deep', schema: evidenceSchema, images: [img], timeoutMs: REVIEW_TIMEOUT_MS, system: 'You help an admin review farm food-safety paperwork. Answer with JSON only.',
           user: `Document type: ${d.doc_type}. Farm: ${d.farm_name}. Number entered by the farm: ${d.inspection_number ?? 'none'}.\nRead the document. Extract the inspection/establishment number, establishment name and expiry, and say whether it supports approving this farm for ${d.doc_type.replace(/_/g, ' ')}.\nReply: {"suggested_action":"approve|reject|needs_more_info","confidence":0-1,"findings":[...],"extracted":{"inspection_number":...,"establishment_name":...,"expires_on":...}}` })
       : null;
     // Deterministic cross-check: does the number read off the document match what the farm typed?
@@ -293,7 +296,7 @@ export async function reviewEvidence(adminId: string, input: { dispute_id?: stri
   };
   const images = (await Promise.all([loadImage(dispute.cooler_photo_upload_id), loadImage(dispute.delivery_photo_upload_id)])).filter((x): x is NonNullable<typeof x> => !!x);
   const r = images.length
-    ? await chatJson({ role: 'deep', schema: evidenceSchema, images, system: 'You help an admin triage a delivery quality dispute. Answer with JSON only. You never decide refunds; you summarize evidence.',
+    ? await chatJson({ role: 'deep', schema: evidenceSchema, images, timeoutMs: REVIEW_TIMEOUT_MS, system: 'You help an admin triage a delivery quality dispute. Answer with JSON only. You never decide refunds; you summarize evidence.',
         user: `Customer complaint (${dispute.category}): ${dispute.description.slice(0, 1000)}\nVerified facts: ${JSON.stringify(facts)}\nImage 1 is the pickup cooler photo${images.length > 1 ? ', image 2 is the drop-off photo' : ''}. Compare them for packaging damage, leaks, missing items or signs of warming.\nReply: {"suggested_action":"refund|partial_refund|no_action|needs_more_info","confidence":0-1,"findings":[...]}` })
     : null;
   const decision_id = await logDecision({ feature: 'review_evidence', model: r?.model ?? primaryModel('deep'), source: r?.ok ? 'server' : 'fallback',

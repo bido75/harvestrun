@@ -41,7 +41,7 @@ export function aiConfig() {
       // The Gemini API hosts the two large Gemma 4 models. Both read images and call tools.
       models: {
         fast: read('GEMINI_MODEL_FAST') ?? 'gemma-4-26b-a4b-it',
-        deep: read('GEMINI_MODEL_DEEP') ?? 'gemma-4-31b-it',
+        deep: read('GEMINI_MODEL_DEEP') ?? 'gemma-4-26b-a4b-it', // 31B is often too slow or busy on the hosted free tier
         vision: read('GEMINI_MODEL_VISION') ?? 'gemma-4-26b-a4b-it',
         tools: read('GEMINI_MODEL_TOOLS') ?? 'gemma-4-26b-a4b-it',
       } satisfies Record<ModelRole, string>,
