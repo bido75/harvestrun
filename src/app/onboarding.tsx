@@ -64,7 +64,7 @@ function CustomerSteps({ me, act, busy }: StepProps) {
   // Stripe sends the person back to /onboarding?setup=success&session_id=cs_...: save that card right away.
   useEffect(() => {
     if (setup !== 'success') return;
-    act('pm-sync', () => syncCard(session_id)).finally(() => router.setParams({ setup: undefined, session_id: undefined }));
+    void act('pm-sync', () => syncCard(session_id)).finally(() => router.setParams({ setup: undefined, session_id: undefined }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [setup, session_id]);
   const [notes, setNotes] = useState('');
