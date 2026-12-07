@@ -11,14 +11,20 @@ import { asService, asUser, geoJson, many, one } from '../db';
 import { forbidden, invalid, notFound } from '../errors';
 import { audit } from '../http';
 import { getObject } from '../providers/storage';
-import { aiConfig, chatJson, chatToolCall, logDecision, probe } from '../ai/gemma-engine';
+import { aiConfig, chatJson, chatToolCall, logDecision, primaryModel, probe } from '../ai/gemma-engine';
+
+/** Onboarding pre-screens and admin reviews: nobody is waiting at a pickup, so hosted Gemma gets a longer budget. */
+const REVIEW_TIMEOUT_MS = 45_000;
 
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
-async function loadImage(uploadId: string | null | undefined) {
+/** Load an upload for the model. Photos always; PDFs only for documents (hosted Gemma reads them). HEIC can't go as-is. */
+async function loadImage(uploadId: string | null | undefined, opts: { allowPdf?: boolean } = {}) {
   if (!uploadId) return null;
   const u = await asService((c) => one<{ storage: 's3' | 'local'; object_key: string; mime_type: string }>(c, 'select storage, object_key, mime_type from uploads where id = $1', [uploadId]));
-  if (!u || !IMAGE_MIMES.has(u.mime_type)) return null;   // HEIC/PDF can't go to the model as-is
+  if (!u) return null;
+  const pdfOk = opts.allowPdf && u.mime_type === 'application/pdf' && aiConfig().providers.includes('gemini');
+  if (!IMAGE_MIMES.has(u.mime_type) && !pdfOk) return null;
   return { mime: u.mime_type, data: await getObject(u.object_key, u.storage) };
 }
 
@@ -46,7 +52,7 @@ export async function inspectPickup(userId: string, orderId: string, uploadId: s
   const result: Inspection | null = r?.ok ? r.data : null;
   const verdict = verdictFor(result);
   const decision_id = await logDecision({
-    feature: 'pickup_inspection', model: r?.model ?? aiConfig().models.vision, source: result ? 'server' : 'fallback',
+    feature: 'pickup_inspection', model: r?.model ?? primaryModel('vision'), source: result ? 'server' : 'fallback',
     status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: userId, subject_type: 'order', subject_id: orderId,
     input_summary: { upload_id: uploadId, requires_cold_chain: o.requires_cold_chain, items: o.items },
     output: { result, verdict }, latency_ms: r?.latency_ms, error: r && !r.ok ? r.error : img ? null : 'Photo format not supported by the model',
@@ -87,9 +93,9 @@ export async function inspectEquipment(userId: string, uploadId: string, device?
       error: parsed.success ? null : parsed.error.issues[0]?.message };
   } else {
     const img = await loadImage(uploadId);
-    const r = img ? await chatJson({ role: 'vision', schema: inspectionSchema, system: 'You are a food-safety inspector. Answer with JSON only.', user: equipmentPrompt(), images: [img] }) : null;
+    const r = img ? await chatJson({ role: 'vision', schema: inspectionSchema, system: 'You are a food-safety inspector. Answer with JSON only.', user: equipmentPrompt(), images: [img], timeoutMs: REVIEW_TIMEOUT_MS }) : null;
     result = r?.ok ? r.data : null;
-    entry = { feature: 'equipment_inspection', model: r?.model ?? aiConfig().models.vision, source: result ? 'server' : 'fallback',
+    entry = { feature: 'equipment_inspection', model: r?.model ?? primaryModel('vision'), source: result ? 'server' : 'fallback',
       status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: userId, subject_type: 'worker', subject_id: userId,
       input_summary: { upload_id: uploadId }, output: null, latency_ms: r?.latency_ms, error: r && !r.ok ? r.error : img ? null : 'Photo format not supported by the model' };
   }
@@ -128,7 +134,7 @@ export async function overrideDecision(userId: string, isAdmin: boolean, decisio
 export async function voiceCommand(userId: string, role: 'farmer' | 'gig_worker', transcript: string) {
   const allowed = TOOLS_BY_ROLE[role];
   const r = await chatToolCall({
-    role: 'tools', tools: toolDefinitions(allowed), timeoutMs: Math.min(aiConfig().timeoutMs, 5000),
+    role: 'tools', tools: toolDefinitions(allowed), validate: (name, args) => !!validateToolCall(name, args, allowed),
     system: 'You turn a farm worker\'s spoken command into exactly one tool call. Use only the numbers that were said.',
     user: transcript,
   });
@@ -253,9 +259,9 @@ export async function reviewEvidence(adminId: string, input: { dispute_id?: stri
       `select d.id, d.doc_type, d.inspection_number, d.upload_id, f.name as farm_name, f.usda_inspection_number as farm_usda
          from farm_compliance_docs d join farms f on f.id = d.farm_id where d.id = $1`, [input.compliance_doc_id]));
     if (!d) throw notFound('Compliance document');
-    const img = await loadImage(d.upload_id);
+    const img = await loadImage(d.upload_id, { allowPdf: true });
     const r = img
-      ? await chatJson({ role: 'deep', schema: evidenceSchema, images: [img], system: 'You help an admin review farm food-safety paperwork. Answer with JSON only.',
+      ? await chatJson({ role: 'deep', schema: evidenceSchema, images: [img], timeoutMs: REVIEW_TIMEOUT_MS, system: 'You help an admin review farm food-safety paperwork. Answer with JSON only.',
           user: `Document type: ${d.doc_type}. Farm: ${d.farm_name}. Number entered by the farm: ${d.inspection_number ?? 'none'}.\nRead the document. Extract the inspection/establishment number, establishment name and expiry, and say whether it supports approving this farm for ${d.doc_type.replace(/_/g, ' ')}.\nReply: {"suggested_action":"approve|reject|needs_more_info","confidence":0-1,"findings":[...],"extracted":{"inspection_number":...,"establishment_name":...,"expires_on":...}}` })
       : null;
     // Deterministic cross-check: does the number read off the document match what the farm typed?
@@ -266,11 +272,12 @@ export async function reviewEvidence(adminId: string, input: { dispute_id?: stri
       number_matches: extracted ? norm(extracted).includes(norm(d.inspection_number)) && norm(d.inspection_number).length > 0 : null,
       readable_by_model: !!img,
     };
-    const decision_id = await logDecision({ feature: 'review_evidence', model: r?.model ?? aiConfig().models.deep, source: r?.ok ? 'server' : 'fallback',
+    const decision_id = await logDecision({ feature: 'review_evidence', model: r?.model ?? primaryModel('deep'), source: r?.ok ? 'server' : 'fallback',
       status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: adminId, subject_type: 'compliance_doc', subject_id: d.id,
       input_summary: { doc_type: d.doc_type }, output: { facts, model: r?.ok ? r.data : null }, latency_ms: r?.latency_ms,
-      error: r && !r.ok ? r.error : img ? null : 'Document is a PDF/HEIC or missing; review manually' });
-    return { decision_id, kind: 'compliance_doc', facts, recommendation: r?.ok ? r.data : null, source: r?.ok ? 'model' : 'deterministic', note: 'Advisory only. An admin still approves or rejects the document.' };
+      error: r && !r.ok ? r.error : img ? null : 'Document is HEIC, missing, or a PDF without the Gemini provider; review manually' });
+    return { decision_id, kind: 'compliance_doc', facts, recommendation: r?.ok ? r.data : null, source: r?.ok ? 'model' : 'deterministic',
+      fallback_reason: r?.ok ? null : r ? `${r.status}: ${r.error.slice(0, 200)}` : 'unreadable_file', note: 'Advisory only. An admin still approves or rejects the document.' };
   }
 
   const dispute = await asService((c) => one<{ id: string; category: string; description: string; order_id: string | null; requested_refund_cents: number | null;
@@ -289,10 +296,10 @@ export async function reviewEvidence(adminId: string, input: { dispute_id?: stri
   };
   const images = (await Promise.all([loadImage(dispute.cooler_photo_upload_id), loadImage(dispute.delivery_photo_upload_id)])).filter((x): x is NonNullable<typeof x> => !!x);
   const r = images.length
-    ? await chatJson({ role: 'deep', schema: evidenceSchema, images, system: 'You help an admin triage a delivery quality dispute. Answer with JSON only. You never decide refunds; you summarize evidence.',
+    ? await chatJson({ role: 'deep', schema: evidenceSchema, images, timeoutMs: REVIEW_TIMEOUT_MS, system: 'You help an admin triage a delivery quality dispute. Answer with JSON only. You never decide refunds; you summarize evidence.',
         user: `Customer complaint (${dispute.category}): ${dispute.description.slice(0, 1000)}\nVerified facts: ${JSON.stringify(facts)}\nImage 1 is the pickup cooler photo${images.length > 1 ? ', image 2 is the drop-off photo' : ''}. Compare them for packaging damage, leaks, missing items or signs of warming.\nReply: {"suggested_action":"refund|partial_refund|no_action|needs_more_info","confidence":0-1,"findings":[...]}` })
     : null;
-  const decision_id = await logDecision({ feature: 'review_evidence', model: r?.model ?? aiConfig().models.deep, source: r?.ok ? 'server' : 'fallback',
+  const decision_id = await logDecision({ feature: 'review_evidence', model: r?.model ?? primaryModel('deep'), source: r?.ok ? 'server' : 'fallback',
     status: r ? (r.ok ? 'ok' : r.status) : 'fallback', actor_id: adminId, subject_type: 'dispute', subject_id: dispute.id,
     input_summary: { category: dispute.category, photos: images.length }, output: { facts, model: r?.ok ? r.data : null }, latency_ms: r?.latency_ms,
     error: r && !r.ok ? r.error : images.length ? null : 'No readable photos on this order' });

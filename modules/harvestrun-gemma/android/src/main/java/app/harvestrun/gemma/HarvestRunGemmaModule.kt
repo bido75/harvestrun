@@ -1,5 +1,8 @@
 package app.harvestrun.gemma
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -95,16 +98,23 @@ class HarvestRunGemmaModule : Module() {
     }
 
     /** Download a model over HTTPS to a temp file, then move it into place. Emits progress about once per MB. */
-    AsyncFunction("downloadModel") { name: String, url: String, promise: Promise ->
+    // wifiOnly: the connection is bound to the current unmetered network, so if Wi-Fi drops the
+    // download fails instead of continuing over mobile data.
+    AsyncFunction("downloadModel") { name: String, url: String, wifiOnly: Boolean?, promise: Promise ->
       val target = modelFile(name)
       if (!url.startsWith("https://")) { promise.reject(CodedException("BAD_URL", "Model URL must be https", null)); return@AsyncFunction }
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+      val network = cm.activeNetwork
+      val unmetered = network != null && cm.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+      if (wifiOnly == true && !unmetered) { promise.reject(CodedException("NOT_ON_WIFI", "Waiting for Wi-Fi to download $name", null)); return@AsyncFunction }
+      val boundNetwork = if (wifiOnly == true) network else null
       synchronized(downloading) {
         if (!downloading.add(name)) { promise.reject(CodedException("BUSY", "Already downloading $name", null)); return@AsyncFunction }
       }
       thread(name = "gemma-download-$name") {
         val part = File(target.parentFile, "${target.name}.part")
         try {
-          var conn = URL(url).openConnection() as HttpURLConnection
+          var conn = (boundNetwork?.openConnection(URL(url)) ?: URL(url).openConnection()) as HttpURLConnection
           conn.instanceFollowRedirects = true
           conn.connectTimeout = 20_000; conn.readTimeout = 60_000
           if (conn.responseCode !in 200..299) throw CodedException("HTTP_${conn.responseCode}", "Download failed (${conn.responseCode})", null)
