@@ -1,0 +1,75 @@
+// Device capabilities: GPS fixes (with accuracy) and camera/library photos.
+import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
+import { Linking, Platform } from 'react-native';
+
+export interface Fix { lat: number; lng: number; accuracy_m: number }
+
+export async function currentFix(): Promise<Fix> {
+  const perm = await Location.requestForegroundPermissionsAsync();
+  if (perm.status !== 'granted') throw new Error('Location permission is needed for this step');
+  const p = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+  return { lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: Math.round(p.coords.accuracy ?? 9999) };
+}
+
+export interface TelemetryFix extends Fix { speed_mph?: number; heading?: number }
+
+/**
+ * Watch position while on a trip (every ~7 s, spec: 5-10 s); returns an unsubscribe function.
+ * Foreground only: tracking with the screen off needs a development build with background location.
+ */
+export async function watchFix(onFix: (f: TelemetryFix) => void): Promise<() => void> {
+  const perm = await Location.requestForegroundPermissionsAsync();
+  if (perm.status !== 'granted') throw new Error('Location permission is needed to share your trip');
+  const sub = await Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 7000, distanceInterval: 10 }, (p) => {
+    const { speed, heading } = p.coords;
+    onFix({
+      lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: Math.round(p.coords.accuracy ?? 9999),
+      // m/s → mph; platforms report -1/null when unknown.
+      speed_mph: speed != null && speed >= 0 ? Math.min(199, Math.round(speed * 2.23694 * 10) / 10) : undefined,
+      heading: heading != null && heading >= 0 && heading < 360 ? Math.round(heading * 10) / 10 : undefined,
+    });
+  });
+  return () => sub.remove();
+}
+
+/** Live selfie with the front camera. Web falls back to a file picker (fine for testing, not a liveness check). */
+export async function takeSelfie(): Promise<string | null> {
+  if (Platform.OS !== 'web') {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (perm.status !== 'granted') throw new Error('Camera permission is needed for the selfie check');
+    const r = await ImagePicker.launchCameraAsync({ quality: 0.6, mediaTypes: ['images'], cameraType: ImagePicker.CameraType.front });
+    return r.canceled ? null : r.assets[0].uri;
+  }
+  const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.6, mediaTypes: ['images'] });
+  return r.canceled ? null : r.assets[0].uri;
+}
+
+/** Take a photo (camera on phones; file picker on web). Returns a local URI or null if cancelled. */
+export async function takePhoto(): Promise<string | null> {
+  if (Platform.OS !== 'web') {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (perm.status === 'granted') {
+      const r = await ImagePicker.launchCameraAsync({ quality: 0.6, mediaTypes: ['images'] });
+      return r.canceled ? null : r.assets[0].uri;
+    }
+  }
+  const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.6, mediaTypes: ['images'] });
+  return r.canceled ? null : r.assets[0].uri;
+}
+
+export async function pickDocument(): Promise<{ uri: string; mime: string } | null> {
+  const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.8, mediaTypes: ['images'] });
+  return r.canceled ? null : { uri: r.assets[0].uri, mime: r.assets[0].mimeType ?? 'image/jpeg' };
+}
+
+/** Turn-by-turn in the phone's maps app (Apple Maps / Google Maps), or Google Maps on web. */
+export function openNavigation(to: { lat: number; lng: number }, label: string) {
+  const q = `${to.lat},${to.lng}`;
+  const url = Platform.select({
+    ios: `http://maps.apple.com/?daddr=${q}&q=${encodeURIComponent(label)}`,
+    android: `google.navigation:q=${q}`,
+    default: `https://www.google.com/maps/dir/?api=1&destination=${q}`,
+  });
+  Linking.openURL(url!);
+}

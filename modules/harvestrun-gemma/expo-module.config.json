@@ -1,0 +1,6 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": ["app.harvestrun.gemma.HarvestRunGemmaModule"]
+  }
+}

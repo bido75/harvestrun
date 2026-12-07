@@ -1,0 +1,397 @@
+// Customer checkout and the farmer side of an order: quote, place (one transaction with an
+// authorized manual-capture hold), prep, weigh + capture + QR, dispatch, cancel/refund.
+import { randomBytes } from 'node:crypto';
+import { quoteOrder, estimatedLineCents, finalLineCents, serviceFeeCents, PRICING, type Mode } from '@/domain/pricing';
+import { cancellationFee } from '@/domain/cancellation';
+import { calculateTax } from '../providers/tax';
+import { asService, asUser, geoJson, many, one, point, type Db } from '../db';
+import { conflict, forbidden, HttpError, invalid, notFound } from '../errors';
+import { audit, log } from '../http';
+import * as maps from '../providers/maps';
+import * as pay from '../providers/payments';
+import { notify, notifyMany } from './notify';
+import { processPendingTransfers } from './settlement';
+
+export interface CartLine { item_id: string; quantity: number }
+export interface CheckoutInput {
+  farm_id: string;
+  mode: Mode;
+  lines: CartLine[];
+  address_id?: string;
+  address?: string;
+  location?: { lat: number; lng: number };
+  delivery_notes?: string | null;
+  tip_cents: number;
+  batch_date?: string; // YYYY-MM-DD for scheduled batch
+}
+
+const DISPATCH_RADIUS_MILES = 15;
+
+async function loadCheckout(c: Db, userId: string, input: CheckoutInput) {
+  const farm = await one<{ id: string; name: string; owner_id: string; is_active: boolean; onboarding_status: string; supports_express: boolean; supports_batch: boolean; supports_hybrid_pick: boolean;
+    service_radius_miles: number; location: { lat: number; lng: number } }>(
+    c, `select id, name, owner_id, is_active, onboarding_status, supports_express, supports_batch, supports_hybrid_pick, service_radius_miles, ${geoJson('location')} as location from farms where id = $1`,
+    [input.farm_id],
+  );
+  if (!farm || !farm.is_active) throw notFound('Farm');
+  if (farm.onboarding_status !== 'approved') throw invalid(`${farm.name} is not taking orders yet (compliance review in progress)`);
+  const supported = { express_delivery: farm.supports_express, scheduled_batch: farm.supports_batch, hybrid_pick_deliver: farm.supports_hybrid_pick }[input.mode];
+  if (!supported) throw invalid(`${farm.name} does not offer this fulfillment mode`);
+
+  let dest: { address: string; lat: number; lng: number };
+  if (input.address_id) {
+    const a = await one<{ address: string; loc: { lat: number; lng: number } }>(
+      c, `select address, ${geoJson('location')} as loc from customer_addresses where id = $1 and user_id = $2`, [input.address_id, userId]);
+    if (!a) throw notFound('Address');
+    dest = { address: a.address, ...a.loc };
+  } else if (input.address && input.location) {
+    dest = { address: input.address, ...input.location };
+  } else throw invalid('Choose a delivery address');
+
+  const ids = input.lines.map((l) => l.item_id);
+  if (new Set(ids).size !== ids.length) throw invalid('Each item can appear once in the cart');
+  const items = await many<{ id: string; farm_id: string; name: string; category: string; unit_price_cents: number; is_variable_weight: boolean; estimated_weight_lbs: number | null;
+    requires_cold_chain: boolean; stock_quantity: number; is_available: boolean; archived_at: string | null; prep_lead_minutes: number }>(
+    c, 'select * from inventory_items where id = any($1::uuid[])', [ids]);
+  const lines = input.lines.map((l) => {
+    const it = items.find((i) => i.id === l.item_id);
+    if (!it || it.farm_id !== farm.id || !it.is_available || it.archived_at) throw invalid('An item in your cart is no longer available', { item_id: l.item_id });
+    if (it.stock_quantity < l.quantity) throw conflict(`Only ${it.stock_quantity} left of ${it.name}`);
+    return { item: it, quantity: l.quantity };
+  });
+  return { farm, dest, lines };
+}
+
+/** Price with real road miles (Mapbox when configured, otherwise a labelled estimate). */
+export async function quote(userId: string, input: CheckoutInput) {
+  const { farm, dest, lines } = await asUser(userId, (c) => loadCheckout(c, userId, input));
+  const r = await maps.route(farm.location, dest);
+  if (r.miles > Number(farm.service_radius_miles) + 5) throw invalid(`${farm.name} delivers within ${farm.service_radius_miles} miles; this address is ${r.miles} road miles away`);
+  const priced = lines.map((l) => ({ unit_price_cents: l.item.unit_price_cents, quantity: l.quantity, is_variable_weight: l.item.is_variable_weight, estimated_weight_lbs: l.item.estimated_weight_lbs }));
+  const pre = quoteOrder({ lines: priced, mode: input.mode, miles: r.miles, tip_cents: input.tip_cents });
+  const tax = await calculateTax({
+    lines: lines.map((l, i) => ({ reference: l.item.id, amount_cents: estimatedLineCents(priced[i]) })),
+    shipping_cents: pre.delivery_fee_cents + pre.pick_fee_cents, address: dest.address,
+  });
+  const q = quoteOrder({ lines: priced, mode: input.mode, miles: r.miles, tip_cents: input.tip_cents, tax_cents: tax.tax_cents });
+  const prep = Math.max(...lines.map((l) => l.item.prep_lead_minutes));
+  return { ...q, tax_source: tax.source, distance_miles: r.miles, distance_source: r.source, eta_minutes: prep + r.minutes, requires_cold_chain: lines.some((l) => l.item.requires_cold_chain),
+    total_estimated_weight_lbs: lines.reduce((s, l) => s + (l.item.estimated_weight_lbs ?? 1) * l.quantity, 0), farm, dest, lines };
+}
+
+function batchWindow(dateStr?: string) {
+  const d = dateStr ? new Date(`${dateStr}T00:00:00`) : new Date();
+  if (!dateStr && d.getHours() >= PRICING.BATCH_WINDOW.startHour - 2) d.setDate(d.getDate() + 1);
+  const start = new Date(d); start.setHours(PRICING.BATCH_WINDOW.startHour, 0, 0, 0);
+  const end = new Date(d); end.setHours(PRICING.BATCH_WINDOW.endHour, 0, 0, 0);
+  if (start.getTime() < Date.now()) throw invalid('Pick a batch day in the future');
+  return { start, end };
+}
+
+/**
+ * Place an order: authorize the card hold (estimate + 15% weight buffer), then create the order, its
+ * lines, the payment record and the stock decrement in one transaction. A failed transaction voids the hold.
+ */
+export async function placeOrder(userId: string, input: CheckoutInput, idempotencyKey: string, ip: string) {
+  const existing = await asUser(userId, (c) => one<{ id: string }>(c, 'select id from orders where customer_id = $1 and idempotency_key = $2', [userId, idempotencyKey]));
+  if (existing) return getOrder(userId, existing.id);
+
+  const q = await quote(userId, input);
+  const window = input.mode === 'scheduled_batch' ? batchWindow(input.batch_date) : null;
+  const customer = await asService((c) => one<{ email: string; stripe_customer_id: string | null; default_payment_method: string | null }>(
+    c, 'select u.email, u.stripe_customer_id, p.default_payment_method from users u left join customer_profiles p on p.user_id = u.id where u.id = $1', [userId]));
+  const pm = customer?.default_payment_method ?? null;
+  if (!pm || (pay.provider() === 'stripe' && !pm.startsWith('pm_'))) throw new HttpError(402, 'Add a payment method before placing an order', 'payment_method_required');
+
+  const hold = await pay.authorizeHold({
+    amountCents: q.authorized_amount_cents,
+    customerId: customer!.stripe_customer_id,
+    paymentMethod: pm,
+    description: `HarvestRun order from ${q.farm.name}`,
+    metadata: { customer_id: userId, farm_id: q.farm.id, idempotency_key: idempotencyKey },
+    idempotencyKey: `order_hold_${userId}_${idempotencyKey}`,
+  });
+  if (hold.status === 'requires_payment_method') throw new HttpError(402, 'Your card was declined', 'card_declined');
+
+  try {
+    const orderId = await asService(async (c) => {
+      const o = await one<{ id: string }>(
+        c,
+        `insert into orders (customer_id, farm_id, mode, delivery_address, delivery_location, delivery_notes, scheduled_window_start, scheduled_window_end,
+            subtotal_cents, delivery_fee_cents, pick_fee_cents, service_fee_cents, tip_cents, tax_cents, tax_source, authorized_amount_cents, distance_miles, distance_source, eta_minutes,
+            requires_cold_chain, total_estimated_weight_lbs, idempotency_key)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) returning id`,
+        [userId, q.farm.id, input.mode, q.dest.address, point(q.dest.lng, q.dest.lat), input.delivery_notes ?? null, window?.start ?? null, window?.end ?? null,
+         q.subtotal_cents, q.delivery_fee_cents, q.pick_fee_cents, q.service_fee_cents, q.tip_cents, q.tax_cents, q.tax_source, q.authorized_amount_cents, q.distance_miles, q.distance_source,
+         q.eta_minutes, q.requires_cold_chain, q.total_estimated_weight_lbs, idempotencyKey],
+      );
+      for (const l of q.lines) {
+        const est = l.item.is_variable_weight ? (l.item.estimated_weight_lbs ?? 0) * l.quantity : null;
+        await c.query(
+          `insert into order_items (order_id, item_id, quantity, unit_price_cents, is_variable_weight, estimated_weight_lbs, final_line_total_cents)
+           values ($1,$2,$3,$4,$5,$6,$7)`,
+          [o!.id, l.item.id, l.quantity, l.item.unit_price_cents, l.item.is_variable_weight, est,
+           l.item.is_variable_weight ? Math.round(l.item.unit_price_cents * est!) : l.item.unit_price_cents * l.quantity],
+        );
+        const dec = await c.query('update inventory_items set stock_quantity = stock_quantity - $2, updated_at = now() where id = $1 and stock_quantity >= $2', [l.item.id, l.quantity]);
+        if (dec.rowCount !== 1) throw conflict(`${l.item.name} just sold out`);
+      }
+      await c.query(
+        `insert into payments (order_id, payer_id, provider, provider_intent_id, status, amount_authorized_cents) values ($1,$2,$3,$4,$5,$6)`,
+        [o!.id, userId, hold.provider, hold.intentId, hold.status, q.authorized_amount_cents],
+      );
+      await c.query(`insert into order_events (order_id, type, actor_id, data) values ($1, 'placed', $2, $3)`,
+        [o!.id, userId, JSON.stringify({ authorized_cents: q.authorized_amount_cents, hold_buffer_cents: q.hold_buffer_cents, distance_source: q.distance_source })]);
+      await notify(c, q.farm.owner_id, 'new_order', 'New order', `${q.lines.length} item(s), ${input.mode.replace(/_/g, ' ')}`, { order_id: o!.id });
+      await audit(c, userId, 'order.placed', 'order', o!.id, { total: q.total_cents }, ip);
+      return o!.id;
+    }, userId);
+    const order = await getOrder(userId, orderId);
+    return { ...order, payment_action: hold.status === 'requires_action' ? { client_secret: hold.clientSecret } : null };
+  } catch (e) {
+    await pay.cancelHold(hold.intentId).catch((err) => log('error', { msg: 'failed to void hold after order error', intent: hold.intentId, error: String(err) }));
+    throw e;
+  }
+}
+
+const ORDER_COLS = `o.id, o.order_number, o.customer_id, o.farm_id, o.driver_id, o.status, o.mode, o.delivery_address, ${geoJson('o.delivery_location')} as delivery_location, o.delivery_notes,
+  o.scheduled_window_start, o.scheduled_window_end, o.subtotal_cents, o.delivery_fee_cents, o.pick_fee_cents, o.service_fee_cents, o.tip_cents, o.tax_cents, o.tax_source, o.cancellation_fee_cents, o.batch_route_id, o.route_eta_at,
+  o.authorized_amount_cents, o.captured_amount_cents, o.refunded_amount_cents, o.distance_miles, o.distance_source, o.eta_minutes, o.requires_cold_chain,
+  o.total_estimated_weight_lbs, o.pickup_temperature_f, o.cooler_photo_upload_id, o.delivery_photo_upload_id, o.claim_expires_at, o.claim_acknowledged_at,
+  case when o.driver_location is null then null else ${geoJson('o.driver_location')} end as driver_location, o.driver_location_at,
+  o.ready_at, o.picked_up_at, o.delivered_at, o.cancelled_at, o.cancel_reason, o.created_at,
+  f.name as farm_name, f.address as farm_address, f.pickup_instructions, ${geoJson('f.location')} as farm_location, f.owner_id as farm_owner_id,
+  cu.full_name as customer_name, dr.full_name as driver_name`;
+
+export async function getOrder(userId: string, orderId: string) {
+  return asUser(userId, async (c) => {
+    const o = await one<Record<string, unknown> & { farm_owner_id: string; customer_id: string; driver_id: string | null; status: string }>(
+      c,
+      `select ${ORDER_COLS}, o.pickup_qr_token from orders o join farms f on f.id = o.farm_id
+         left join app.user_names cu on cu.id = o.customer_id left join app.user_names dr on dr.id = o.driver_id where o.id = $1`,
+      [orderId],
+    );
+    if (!o) throw notFound('Order');
+    const isFarmer = o.farm_owner_id === userId;
+    const isAdmin = !!(await one(c, 'select app.is_admin() as a').then((r) => (r as { a: boolean }).a));
+    // Workers can see dispatchable orders in their feed (a redacted projection), but not the full record until they claim it.
+    if (!isFarmer && !isAdmin && o.customer_id !== userId && o.driver_id !== userId) throw notFound('Order');
+    // The QR secret is shown to the farmer only; the driver must scan it at the farm.
+    if (!isFarmer) delete o.pickup_qr_token;
+    // One connection: queries run sequentially.
+    const items = await many(c, `select oi.*, i.name, i.emoji, i.unit, i.category, s.name as substitute_name, s.emoji as substitute_emoji from order_items oi join inventory_items i on i.id = oi.item_id left join inventory_items s on s.id = oi.substituted_item_id where oi.order_id = $1 order by i.name`, [orderId]);
+    const events = await many(c, 'select id, type, actor_id, data, created_at from order_events where order_id = $1 order by id', [orderId]);
+    const payment = await one(c, 'select provider, status, amount_authorized_cents, amount_captured_cents, amount_refunded_cents from payments where order_id = $1', [orderId]);
+    const reviews = await many(c, 'select target_type, rating, comment from reviews where order_id = $1 and author_id = $2', [orderId, userId]);
+    return { ...o, items, events, payment, my_reviews: reviews, viewer: { is_customer: o.customer_id === userId, is_farmer: isFarmer, is_driver: o.driver_id === userId } };
+  });
+}
+
+export async function listCustomerOrders(userId: string) {
+  return asUser(userId, (c) => many(c,
+    `select ${ORDER_COLS} from orders o join farms f on f.id = o.farm_id left join app.user_names cu on cu.id = o.customer_id
+       left join app.user_names dr on dr.id = o.driver_id where o.customer_id = $1 order by o.created_at desc limit 100`, [userId]));
+}
+
+export async function listFarmOrders(userId: string, filter: { farm_id?: string; status?: string[]; mode?: string; from?: string; to?: string }) {
+  return asUser(userId, async (c) => {
+    const rows = await many<{ id: string }>(c,
+      `select ${ORDER_COLS} from orders o join farms f on f.id = o.farm_id left join app.user_names cu on cu.id = o.customer_id
+         left join app.user_names dr on dr.id = o.driver_id
+        where f.owner_id = $1 and ($2::uuid is null or o.farm_id = $2) and ($3::order_status[] is null or o.status = any($3))
+          and ($4::fulfillment_mode is null or o.mode = $4) and ($5::timestamptz is null or o.created_at >= $5) and ($6::timestamptz is null or o.created_at < $6)
+        order by case o.status when 'pending' then 0 when 'preparing' then 1 when 'ready_for_pickup' then 2 when 'in_transit' then 3 else 4 end, o.created_at desc limit 200`,
+      [userId, filter.farm_id ?? null, filter.status?.length ? filter.status : null, filter.mode ?? null, filter.from ?? null, filter.to ?? null]);
+    const items = await many<{ order_id: string }>(c,
+      'select oi.*, i.name, i.emoji, i.unit from order_items oi join inventory_items i on i.id = oi.item_id where oi.order_id = any($1::uuid[])', [rows.map((r) => r.id)]);
+    return rows.map((r) => ({ ...r, items: items.filter((i) => i.order_id === r.id) }));
+  });
+}
+
+async function lockFarmOrder(c: Db, userId: string, orderId: string) {
+  const o = await one<{ id: string; status: string; customer_id: string; driver_id: string | null; owner_id: string; farm_name: string; payout_commission_rate: number;
+    mode: Mode; delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; tax_cents: number; tax_source: string; delivery_address: string; authorized_amount_cents: number; captured_amount_cents: number | null;
+    subtotal_cents: number; service_fee_cents: number; requires_cold_chain: boolean; total_estimated_weight_lbs: number; farm_location: { lat: number; lng: number } }>(
+    c,
+    `select o.*, f.owner_id, f.name as farm_name, f.payout_commission_rate, ${geoJson('f.location')} as farm_location
+       from orders o join farms f on f.id = o.farm_id where o.id = $1 for update of o`,
+    [orderId],
+  );
+  if (!o) throw notFound('Order');
+  if (o.owner_id !== userId) throw forbidden('Only the farm can do that');
+  return o;
+}
+
+async function paymentFor(c: Db, orderId: string) {
+  const p = await one<{ id: string; provider: 'stripe' | 'ledger'; provider_intent_id: string; status: string; amount_captured_cents: number; amount_refunded_cents: number; amount_authorized_cents: number }>(
+    c, 'select * from payments where order_id = $1 for update', [orderId]);
+  if (!p) throw notFound('Payment');
+  return p;
+}
+
+export async function startPrep(userId: string, orderId: string) {
+  return asService(async (c) => {
+    const o = await lockFarmOrder(c, userId, orderId);
+    const p = await paymentFor(c, orderId);
+    if (p.status !== 'requires_capture') throw conflict('Wait until the customer\'s card hold is confirmed');
+    if (o.status !== 'pending') throw conflict('Order is not pending');
+    await c.query("update orders set status = 'preparing' where id = $1", [orderId]);
+    await c.query("insert into order_events (order_id, type, actor_id) values ($1, 'preparing', $2)", [orderId, userId]);
+    await notify(c, o.customer_id, 'order_update', 'Your order is being prepared', o.farm_name, { order_id: orderId });
+  }, userId).then(() => getOrder(userId, orderId));
+}
+
+/**
+ * Weigh variable-weight lines, capture the final amount (never more than the hold), mint the pickup QR
+ * and open the order for dispatch. Weights are required for every variable-weight line.
+ */
+export async function finalizeAndReady(userId: string, orderId: string, weights: { order_item_id: string; final_weight_lbs: number }[], ip: string) {
+  const r = await asService(async (c) => {
+    const o = await lockFarmOrder(c, userId, orderId);
+    if (!['pending', 'preparing'].includes(o.status)) throw conflict('Order is already past preparation');
+    const p = await paymentFor(c, orderId);
+    if (!['requires_capture', 'succeeded'].includes(p.status)) throw conflict('The card hold is not confirmed yet');
+
+    const lines = await many<{ id: string; unit_price_cents: number; quantity: number; is_variable_weight: boolean; estimated_weight_lbs: number | null; final_line_total_cents: number }>(
+      c, 'select * from order_items where order_id = $1 for update', [orderId]);
+    let subtotal = 0;
+    for (const l of lines) {
+      if (l.is_variable_weight) {
+        const w = weights.find((x) => x.order_item_id === l.id);
+        if (!w) throw invalid('Enter the final weight for every weighed item', { order_item_id: l.id });
+        if (w.final_weight_lbs <= 0 || w.final_weight_lbs > (l.estimated_weight_lbs ?? 0) * 3) throw invalid('That weight looks wrong', { order_item_id: l.id });
+        const total = finalLineCents(l.unit_price_cents, w.final_weight_lbs);
+        await c.query('update order_items set final_weight_lbs = $2, final_line_total_cents = $3 where id = $1', [l.id, w.final_weight_lbs, total]);
+        subtotal += total;
+      } else subtotal += l.final_line_total_cents;
+    }
+    if (subtotal <= 0) throw conflict('Every item was removed. Cancel the order instead so the hold is released.');
+    const service = serviceFeeCents(subtotal);
+    // Stripe Tax again on the weighed amounts, so the tax matches what is captured.
+    let tax = 0;
+    if (o.tax_source === 'stripe_tax') {
+      const finals = await many<{ id: string; final_line_total_cents: number }>(c, 'select id, final_line_total_cents from order_items where order_id = $1', [orderId]);
+      tax = (await calculateTax({ lines: finals.map((f) => ({ reference: f.id, amount_cents: f.final_line_total_cents })), shipping_cents: o.delivery_fee_cents + o.pick_fee_cents, address: o.delivery_address })).tax_cents;
+    }
+    const total = subtotal + o.delivery_fee_cents + o.pick_fee_cents + service + o.tip_cents + tax;
+    if (total > o.authorized_amount_cents) {
+      throw new HttpError(422, `Final total ${total} exceeds the ${o.authorized_amount_cents} hold. Reduce the weight or cancel and ask the customer to re-order.`, 'exceeds_hold');
+    }
+    const cap = p.status === 'succeeded' ? { chargeId: null, captured: p.amount_captured_cents } : await pay.capture(p.provider_intent_id, total, `capture_${orderId}`);
+    const qr = randomBytes(24).toString('base64url');
+    await c.query(
+      `update payments set status = 'succeeded', amount_captured_cents = $2, provider_charge_id = coalesce($3, provider_charge_id), updated_at = now() where id = $1`,
+      [p.id, cap.captured, cap.chargeId]);
+    await c.query(
+      `update orders set subtotal_cents = $2, service_fee_cents = $3, captured_amount_cents = $4, pickup_qr_token = $5, tax_cents = $6, status = 'ready_for_pickup', ready_at = now() where id = $1`,
+      [orderId, subtotal, service, total, qr, tax]);
+    await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'ready_for_pickup', $2, $3)",
+      [orderId, userId, JSON.stringify({ captured_cents: total, released_cents: o.authorized_amount_cents - total })]);
+    await notify(c, o.customer_id, 'order_ready', 'Packed and ready', `Final total ${(total / 100).toFixed(2)} USD; the unused hold is released.`, { order_id: orderId });
+    if (!o.driver_id) {
+      const nearby = await many<{ user_id: string }>(c,
+        `select w.user_id from worker_profiles w where w.is_online and w.current_location is not null
+           and st_dwithin(w.current_location, (select location from farms f join orders o on o.farm_id = f.id where o.id = $1), $2)
+           and app.worker_block_reason(w.user_id, $3, $4, $5) is null`,
+        [orderId, DISPATCH_RADIUS_MILES * 1609.344, o.requires_cold_chain, o.total_estimated_weight_lbs, o.mode]);
+      await notifyMany(c, nearby.map((n) => n.user_id), 'order_ready', 'New delivery gig', `${o.farm_name} · ${((o.delivery_fee_cents + o.pick_fee_cents + o.tip_cents) / 100).toFixed(2)} USD`, { order_id: orderId });
+    } else {
+      await notify(c, o.driver_id, 'order_ready', 'Pickup is ready', o.farm_name, { order_id: orderId });
+    }
+    await audit(c, userId, 'order.captured', 'order', orderId, { total }, ip);
+    return total;
+  }, userId);
+  return { captured_cents: r, order: await getOrder(userId, orderId) };
+}
+
+async function restock(c: Db, orderId: string) {
+  // Swapped lines return the substitute; lines dropped for being out of stock return nothing.
+  await c.query(`update inventory_items i set stock_quantity = i.stock_quantity + oi.quantity, updated_at = now()
+                   from order_items oi where oi.order_id = $1
+                    and i.id = case when oi.substitution_status = 'approved' and oi.substitution_kind = 'swap' then oi.substituted_item_id else oi.item_id end
+                    and oi.substitution_status <> 'rejected_refunded' and not (oi.substitution_status = 'approved' and oi.substitution_kind = 'remove')`, [orderId]);
+}
+
+/**
+ * Cancellation by stage (domain/cancellation.ts). A customer cancelling after the farm started pays a
+ * fee to the farm (and the assigned driver); they must confirm it by sending accept_fee_cents equal to
+ * the quoted fee, otherwise they get a 409 with the fee. Farm and admin cancellations are always free.
+ */
+export async function cancelOrder(userId: string, orderId: string, reason: string, isAdmin: boolean, ip: string, acceptFeeCents?: number) {
+  let feeCharged = 0;
+  await asService(async (c) => {
+    const o = await one<{ status: string; customer_id: string; driver_id: string | null; owner_id: string; farm_name: string; subtotal_cents: number; delivery_fee_cents: number; pick_fee_cents: number }>(c,
+      `select o.status, o.customer_id, o.driver_id, f.owner_id, f.name as farm_name, o.subtotal_cents, o.delivery_fee_cents, o.pick_fee_cents
+         from orders o join farms f on f.id = o.farm_id where o.id = $1 for update of o`, [orderId]);
+    if (!o) throw notFound('Order');
+    const asCustomer = o.customer_id === userId;
+    const asFarm = o.owner_id === userId;
+    if (!isAdmin && !asCustomer && !asFarm) throw forbidden();
+    const by = isAdmin ? 'admin' : asFarm ? 'farm' : 'customer';
+    const p = await paymentFor(c, orderId);
+    const rule = cancellationFee({ status: o.status, by, subtotal_cents: o.subtotal_cents, delivery_fee_cents: o.delivery_fee_cents, pick_fee_cents: o.pick_fee_cents, driver_assigned: !!o.driver_id });
+    if (!rule.allowed) throw conflict(`${rule.reason}. Open a dispute after delivery if something is wrong.`);
+    // A fee can only be taken from an authorized hold or a captured charge.
+    const chargeable = p.status === 'requires_capture' || (p.status === 'succeeded' && p.amount_captured_cents > 0);
+    const fee = chargeable ? Math.min(rule.fee_cents, p.status === 'succeeded' ? p.amount_captured_cents : p.amount_authorized_cents) : 0;
+    if (fee > 0 && acceptFeeCents !== fee) {
+      throw new HttpError(409, `${rule.reason}. Cancelling now costs ${(fee / 100).toFixed(2)} USD.`, 'cancellation_fee', { fee_cents: fee, farmer_cents: rule.farmer_cents, worker_cents: rule.worker_cents });
+    }
+    let refunded = 0;
+    if (p.status === 'succeeded' && p.amount_captured_cents > 0) {
+      refunded = p.amount_captured_cents - fee;
+      if (refunded > 0) {
+        const r = await pay.refund(p.provider_intent_id, refunded, `cancel_refund_${orderId}`);
+        await c.query("insert into refunds (payment_id, amount_cents, reason, provider_refund_id, status, created_by) values ($1,$2,$3,$4,$5,$6)",
+          [p.id, refunded, `cancelled: ${reason}`, r.id, r.status, userId]);
+        await c.query('update payments set amount_refunded_cents = $2, updated_at = now() where id = $1', [p.id, refunded]);
+      }
+    } else if (fee > 0) {
+      // Partial capture of just the fee; Stripe releases the rest of the hold.
+      const cap = await pay.capture(p.provider_intent_id, fee, `cancel_fee_${orderId}`);
+      await c.query("update payments set status = 'succeeded', amount_captured_cents = $2, provider_charge_id = coalesce($3, provider_charge_id), updated_at = now() where id = $1", [p.id, cap.captured, cap.chargeId]);
+    } else {
+      await pay.cancelHold(p.provider_intent_id);
+      await c.query("update payments set status = 'canceled', updated_at = now() where id = $1", [p.id]);
+    }
+    await c.query(`update orders set status = 'cancelled', cancelled_at = now(), cancel_reason = $2, refunded_amount_cents = $3, cancellation_fee_cents = $4,
+                     captured_amount_cents = case when $4 > 0 then $4 else captured_amount_cents end, claim_expires_at = null where id = $1`,
+      [orderId, reason, refunded, fee]);
+    if (fee > 0) {
+      // The fee goes to the people who already did the work (no platform cut, no service fee).
+      const farmerShare = Math.min(fee, rule.farmer_cents);
+      await c.query(`insert into payout_ledger (user_id, kind, amount_cents, order_id, provider) values ($1, 'farmer_payout', $2, $3, $4) on conflict do nothing`, [o.owner_id, farmerShare, orderId, p.provider]);
+      if (fee - farmerShare > 0 && o.driver_id) {
+        await c.query(`insert into payout_ledger (user_id, kind, amount_cents, order_id, provider) values ($1, 'delivery_fee', $2, $3, $4) on conflict do nothing`, [o.driver_id, fee - farmerShare, orderId, p.provider]);
+      }
+    }
+    await c.query('update orders set driver_id = null where id = $1', [orderId]);
+    await restock(c, orderId);
+    await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'cancelled', $2, $3)", [orderId, userId, JSON.stringify({ reason, refunded_cents: refunded, fee_cents: fee, by })]);
+    const who = asCustomer ? 'You' : asFarm ? o.farm_name : 'HarvestRun support';
+    const money = fee > 0 ? `A ${(fee / 100).toFixed(2)} USD cancellation fee applies${refunded ? '; the rest is refunded' : '; the rest of the hold is released'}.` : refunded ? 'A full refund is on its way.' : 'Your card hold was released.';
+    await notify(c, o.customer_id, 'order_update', 'Order cancelled', `${who} cancelled the order. ${money}`, { order_id: orderId });
+    if (!asFarm) await notify(c, o.owner_id, 'order_update', 'Order cancelled', fee ? `${reason} (you receive ${(Math.min(fee, rule.farmer_cents) / 100).toFixed(2)} USD)` : reason, { order_id: orderId });
+    if (o.driver_id) await notify(c, o.driver_id, 'order_update', 'Gig cancelled', `${o.farm_name} order was cancelled`, { order_id: orderId });
+    await audit(c, userId, 'order.cancelled', 'order', orderId, { reason, refunded, fee }, ip);
+    feeCharged = fee;
+  }, userId);
+  if (feeCharged > 0) processPendingTransfers({ orderId }).catch((e) => log('error', { msg: 'cancellation fee transfer failed', order_id: orderId, error: String(e) }));
+  return getOrder(userId, orderId);
+}
+
+/** Items from a past order that can be bought again right now (the client fills the cart with them). */
+export async function reorder(userId: string, orderId: string) {
+  return asUser(userId, async (c) => {
+    const o = await one<{ farm_id: string; mode: string; customer_id: string }>(c, 'select farm_id, mode, customer_id from orders where id = $1', [orderId]);
+    if (!o || o.customer_id !== userId) throw notFound('Order');
+    const lines = await many<{ item_id: string; quantity: number; available: boolean; stock_quantity: number; name: string }>(c,
+      `select oi.item_id, oi.quantity, (i.is_available and i.archived_at is null) as available, i.stock_quantity, i.name
+         from order_items oi join inventory_items i on i.id = oi.item_id where oi.order_id = $1`, [orderId]);
+    return {
+      farm_id: o.farm_id, mode: o.mode,
+      lines: lines.filter((l) => l.available && l.stock_quantity > 0).map((l) => ({ item_id: l.item_id, quantity: Math.min(l.quantity, l.stock_quantity) })),
+      unavailable: lines.filter((l) => !l.available || l.stock_quantity === 0).map((l) => l.name),
+    };
+  });
+}

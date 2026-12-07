@@ -1,0 +1,49 @@
+// Calls API route handlers in-process with real Request objects against the test database.
+import pg from 'pg';
+
+type Handler = (req: Request, params: Record<string, string>) => Promise<Response>;
+export interface CallOpts { token?: string; body?: unknown; raw?: BodyInit; headers?: Record<string, string>; params?: Record<string, string>; query?: Record<string, string | number> }
+
+export async function call(handler: Handler, method: string, path: string, o: CallOpts = {}) {
+  const url = new URL(`http://localhost:8081${path}`);
+  for (const [k, v] of Object.entries(o.query ?? {})) url.searchParams.set(k, String(v));
+  // Each call looks like a different client IP so per-IP rate limits don't interfere (one test checks them explicitly).
+  const headers: Record<string, string> = { 'x-forwarded-for': `10.9.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`, ...(o.headers ?? {}) };
+  if (o.token) headers.authorization = `Bearer ${o.token}`;
+  if (o.body !== undefined) headers['content-type'] = 'application/json';
+  const res = await handler(new Request(url, { method, headers, body: o.raw ?? (o.body !== undefined ? JSON.stringify(o.body) : undefined) }), o.params ?? {});
+  const text = await res.text();
+  let json: any = null;
+  try { json = text ? JSON.parse(text) : null; } catch { json = text; }
+  return { status: res.status, json };
+}
+
+export const IDS = {
+  jordan: 'a0000000-0000-4000-8000-000000000001',
+  sam: 'a0000000-0000-4000-8000-000000000002',
+  lea: 'a0000000-0000-4000-8000-000000000003',
+  marcus: 'a0000000-0000-4000-8000-000000000004',
+  ana: 'a0000000-0000-4000-8000-000000000005',
+  admin: 'a0000000-0000-4000-8000-000000000009',
+  shepherd: 'b0000000-0000-4000-8000-000000000001',
+  leaFarms: 'b0000000-0000-4000-8000-000000000002',
+  goat: 'c0000000-0000-4000-8000-000000000001',
+  strawberries: 'c0000000-0000-4000-8000-000000000003',
+  apples: 'c0000000-0000-4000-8000-000000000004',
+  jordanHome: 'a1000000-0000-4000-8000-000000000001',
+  strawberryShift: 'f0000000-0000-4000-8000-000000000001',
+};
+export const PASSWORD = 'harvest-demo-2026';
+export const SHEPHERD = { lat: 39.8097, lng: -75.8333 };
+export const LEA = { lat: 39.6068, lng: -76.0022 };
+
+// Smallest valid JPEG header bytes (magic-byte sniffing only looks at the start).
+export const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1), Buffer.from([0xff, 0xd9])]);
+
+export async function sql<T = any>(text: string, params: unknown[] = []): Promise<T[]> {
+  const c = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await c.connect();
+  try { return (await c.query(text, params)).rows as T[]; } finally { await c.end(); }
+}
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

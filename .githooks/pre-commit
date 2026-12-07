@@ -1,0 +1,3 @@
+#!/bin/sh
+# Blocks any commit (VS Code, git CLI, npm run ship) that contains a secret or a .env file.
+exec node scripts/secret-scan.mjs --staged

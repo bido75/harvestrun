@@ -1,0 +1,76 @@
+import { router, usePathname } from 'expo-router';
+import { useEffect, type ReactNode } from 'react';
+import { Pressable, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { colors, radius, space } from '@/constants/theme';
+import { api } from '@/lib/api';
+import { useRealtimeConnected } from '@/lib/realtime';
+import { useSession, type Role } from '@/lib/session';
+import { useIsWide } from './ui';
+
+const ROLE_TABS: { role: Role; href: string; label: string; short: string; emoji: string }[] = [
+  { role: 'customer', href: '/customer', label: 'Customer', short: 'Shop', emoji: '🛒' },
+  { role: 'farmer', href: '/farmer', label: 'Farmer', short: 'Farm', emoji: '🚜' },
+  { role: 'gig_worker', href: '/worker', label: 'Gig Worker', short: 'Gigs', emoji: '🚚' },
+  { role: 'admin', href: '/admin', label: 'Admin', short: 'Admin', emoji: '🛡️' },
+];
+const PUBLIC = ['/sign-in'];
+
+/** Top bar: one tab per role the account holds (multi-role accounts switch views here), live status, alerts, sign out. */
+export function AppShell({ children }: { children: ReactNode }) {
+  const path = usePathname();
+  const insets = useSafeAreaInsets();
+  const wide = useIsWide();
+  const { status, me, signOut } = useSession();
+  const live = useRealtimeConnected();
+
+  useEffect(() => {
+    if (status === 'signed_out' && !PUBLIC.includes(path)) router.replace('/sign-in');
+    if (status === 'signed_in' && PUBLIC.includes(path)) router.replace('/');
+  }, [status, path]);
+
+  const tabs = ROLE_TABS.filter((t) => me?.roles.includes(t.role));
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <View style={{ backgroundColor: colors.primaryDark, paddingTop: insets.top }}>
+        <View style={{ flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'center' : 'stretch', gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flex: wide ? 1 : undefined }}>
+            <Pressable onPress={() => router.navigate('/')} accessibilityRole="link">
+              <Text style={{ color: colors.white, fontSize: 20, fontWeight: '800' }}>🌱 HarvestRun</Text>
+            </Pressable>
+            {me ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+                <Text accessibilityLabel={live ? 'Live updates on' : 'Live updates reconnecting'} style={{ color: live ? '#9FE3B0' : '#F5C99B', fontSize: 12, fontWeight: '700' }}>
+                  {live ? '● Live' : '○ Reconnecting'}
+                </Text>
+                <Pressable onPress={() => router.navigate('/notifications')} accessibilityRole="button" accessibilityLabel={`${me.unread_notifications} unread alerts`}>
+                  <Text style={{ color: colors.white, fontSize: 14, fontWeight: '700' }}>🔔{me.unread_notifications ? ` ${me.unread_notifications}` : ''}</Text>
+                </Pressable>
+                <Pressable onPress={signOut} accessibilityRole="button">
+                  <Text style={{ color: '#CFE3D2', fontSize: 13, fontWeight: '600' }}>Sign out</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+          {tabs.length > 1 ? (
+            <View style={{ flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: radius.md, padding: 3, gap: 3, width: wide ? 120 * tabs.length : undefined }}>
+              {tabs.map((r) => {
+                const on = path.startsWith(r.href);
+                return (
+                  <Pressable key={r.href} accessibilityRole="tab" accessibilityState={{ selected: on }}
+                    onPress={() => { router.navigate(r.href as never); api.post('/api/me', { active_role: r.role }).catch(() => {}); }}
+                    style={{ flex: 1, paddingVertical: 8, paddingHorizontal: 6, borderRadius: radius.sm, backgroundColor: on ? colors.white : 'transparent', alignItems: 'center' }}>
+                    <Text numberOfLines={1} style={{ fontWeight: '700', fontSize: wide ? 14 : 13, color: on ? colors.primaryDark : colors.white }}>
+                      {r.emoji} {wide ? r.label : r.short}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+        </View>
+      </View>
+      <View style={{ flex: 1 }}>{children}</View>
+    </View>
+  );
+}

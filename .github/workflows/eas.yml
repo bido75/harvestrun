@@ -1,0 +1,105 @@
+name: EAS (update + build)
+
+# On every push to main, after CI passes:
+#   - publishes an over-the-air JS update to the "preview" channel (installed preview builds pick it up)
+#   - starts a new Android preview build only when native config changed (app.json, eas.json, package files, native modules)
+# Run it by hand (Actions > EAS > Run workflow) to pick a channel, a build profile, or platforms.
+# Production updates and builds only happen from a manual run.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to run
+        type: choice
+        options: [update, build, both]
+        default: update
+      channel:
+        description: Update channel / EAS environment
+        type: choice
+        options: [preview, production]
+        default: preview
+      profile:
+        description: Build profile (eas.json)
+        type: choice
+        options: [preview, production, development]
+        default: preview
+      platform:
+        description: Build platform
+        type: choice
+        options: [android, ios, all]
+        default: android
+
+concurrency:
+  group: eas-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.diff.outputs.native }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 2
+      - id: diff
+        run: |
+          if git rev-parse HEAD~1 >/dev/null 2>&1 && \
+             git diff --name-only HEAD~1 HEAD | grep -qE '^(app\.json|eas\.json|package\.json|package-lock\.json|modules/|assets/expo\.icon/)'; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  update:
+    needs: changes
+    if: github.event_name == 'workflow_run' || inputs.action != 'build'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: npm ci
+      - name: Publish update
+        env:
+          CHANNEL: ${{ inputs.channel || 'preview' }}
+          MESSAGE: ${{ github.event.workflow_run.head_commit.message || github.event.head_commit.message || 'Manual update' }}
+        run: eas update --channel "$CHANNEL" --environment "$CHANNEL" --message "$(echo "$MESSAGE" | head -n1)" --non-interactive
+
+  build:
+    needs: changes
+    if: (github.event_name == 'workflow_run' && needs.changes.outputs.native == 'true') || (github.event_name == 'workflow_dispatch' && inputs.action != 'update')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: npm ci
+      - name: Start EAS build
+        env:
+          PROFILE: ${{ inputs.profile || 'preview' }}
+          PLATFORM: ${{ inputs.platform || 'android' }}
+        run: eas build --profile "$PROFILE" --platform "$PLATFORM" --non-interactive --no-wait

@@ -1,0 +1,23 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.harvestrun'
+version = '1.0.0'
+
+android {
+  namespace "app.harvestrun.gemma"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    minSdkVersion 26
+  }
+}
+
+dependencies {
+  // Google AI Edge LiteRT-LM. 0.18.x is built with Kotlin metadata 2.4, so the app compiles with
+  // Kotlin 2.3 (set in app.json via expo-build-properties).
+  implementation "com.google.ai.edge.litertlm:litertlm-android:0.18.1"
+  compileOnly "com.facebook.react:react-android"
+}
