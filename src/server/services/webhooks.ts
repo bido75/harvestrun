@@ -2,7 +2,8 @@
 import type Stripe from 'stripe';
 import { asService, one } from '../db';
 import { log } from '../http';
-import { verifyWebhook, describePaymentMethod } from '../providers/payments';
+import { verifyWebhook } from '../providers/payments';
+import { savePaymentMethod } from './onboarding';
 import { notify } from './notify';
 import { processPendingTransfers } from './settlement';
 
@@ -103,11 +104,7 @@ async function apply(event: Stripe.Event) {
       const si = await stripe().setupIntents.retrieve(typeof s.setup_intent === 'string' ? s.setup_intent : s.setup_intent.id);
       const pm = typeof si.payment_method === 'string' ? si.payment_method : si.payment_method?.id;
       if (!pm) return;
-      const label = await describePaymentMethod(pm);
-      await asService((c) => c.query(
-        `insert into customer_profiles (user_id, default_payment_method, payment_method_label) values ($1, $2, $3)
-         on conflict (user_id) do update set default_payment_method = excluded.default_payment_method, payment_method_label = excluded.payment_method_label`,
-        [s.metadata!.user_id, pm, label]));
+      await savePaymentMethod(s.metadata.user_id, pm);
       return;
     }
     default:

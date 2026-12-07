@@ -117,11 +117,31 @@ export async function paymentMethodSetupUrl(customerId: string, userId: string, 
     mode: 'setup',
     customer: customerId,
     currency: 'usd',
-    success_url: `${returnUrl}?setup=success`,
+    // Stripe fills in {CHECKOUT_SESSION_ID}, so the app can confirm the card itself without waiting for a webhook.
+    success_url: `${returnUrl}?setup=success&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${returnUrl}?setup=cancel`,
     metadata: { user_id: userId },
   });
   return s.url!;
+}
+
+/** The card saved by a setup-mode Checkout Session, with the user and customer it was created for. */
+export async function setupSessionResult(sessionId: string) {
+  const s = await stripe().checkout.sessions.retrieve(sessionId, { expand: ['setup_intent'] });
+  const si = s.setup_intent && typeof s.setup_intent !== 'string' ? s.setup_intent : null;
+  const pm = si?.status === 'succeeded' ? (typeof si.payment_method === 'string' ? si.payment_method : si.payment_method?.id ?? null) : null;
+  return {
+    mode: s.mode,
+    userId: s.metadata?.user_id ?? null,
+    customerId: typeof s.customer === 'string' ? s.customer : s.customer?.id ?? null,
+    paymentMethod: pm,
+  };
+}
+
+/** Newest card attached to a Stripe customer (Stripe lists newest first), or null. */
+export async function newestCard(customerId: string) {
+  const list = await stripe().customers.listPaymentMethods(customerId, { type: 'card', limit: 1 });
+  return list.data[0]?.id ?? null;
 }
 
 export async function describePaymentMethod(pmId: string) {

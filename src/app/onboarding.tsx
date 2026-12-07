@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { Badge, Button, Card, Chip, Field, H1, H2, H3, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -52,8 +52,17 @@ export default function Onboarding() {
 
 type StepProps = { me: Me; act: (k: string, fn: () => Promise<unknown>) => Promise<void>; busy: string | null };
 
+const syncCard = (sessionId?: string) => api.post('/api/onboarding/payment-method-refresh', sessionId ? { session_id: sessionId } : {});
+
 function CustomerSteps({ me, act, busy }: StepProps) {
   const s = me.onboarding.customer!.steps;
+  const { setup, session_id } = useLocalSearchParams<{ setup?: string; session_id?: string }>();
+  // Stripe sends the person back to /onboarding?setup=success&session_id=cs_...: save that card right away.
+  useEffect(() => {
+    if (setup !== 'success') return;
+    act('pm-sync', () => syncCard(session_id)).finally(() => router.setParams({ setup: undefined, session_id: undefined }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [setup, session_id]);
   const [notes, setNotes] = useState('');
   const [label, setLabel] = useState('Home');
   const [address, setAddress] = useState('');
@@ -78,7 +87,15 @@ function CustomerSteps({ me, act, busy }: StepProps) {
       <Step n={3} title="Payment method" done={s.payment_method}>
         <P small muted>{me.payments_provider === 'stripe' ? 'Cards are saved securely by Stripe. Orders place a temporary hold and are charged after weighing.' : 'Payments are in test-ledger mode until Stripe keys are added. No card is needed.'}</P>
         <Button title={me.payments_provider === 'stripe' ? 'Add a card with Stripe' : 'Use the test ledger'} busy={busy === 'pm'}
-          onPress={() => act('pm', async () => { const r = await api.post<{ url: string | null }>('/api/onboarding/payment-method', { return_path: '/onboarding' }); await openHosted(r.url); })} />
+          onPress={() => act('pm', async () => {
+            const r = await api.post<{ url: string | null }>('/api/onboarding/payment-method', { return_path: '/onboarding' });
+            await openHosted(r.url);
+            // Native: the browser has closed by now, so pick up the card without waiting for the webhook.
+            if (r.url) await syncCard();
+          })} />
+        {me.payments_provider === 'stripe' ? (
+          <Button small variant="secondary" title="I've added my card, check again" busy={busy === 'pm-sync'} onPress={() => act('pm-sync', () => syncCard())} />
+        ) : null}
       </Step>
     </>
   );
