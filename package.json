@@ -56,6 +56,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "dev": "node scripts/dev-web.mjs",
     "lint": "expo lint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",

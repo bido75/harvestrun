@@ -6,7 +6,8 @@
 - Schema changes are new files in `supabase/migrations/` (never edit an applied one); keep `supabase/seed.sql` idempotent.
 - Secrets only in `.env` (gitignored). `.env.example` documents every key.
 - Before declaring done: `npm run typecheck && npm run test:unit && npm run test:integration` (needs Postgres+PostGIS).
-- `npx expo install` needs api.expo.dev; use `EXPO_OFFLINE=1` if blocked. `CI=1 expo start` disables file watching (restart with `--clear` after edits).
+- `npx expo install` needs api.expo.dev; use `EXPO_OFFLINE=1` if blocked.
+- Dev server: run `npm run dev` (one server on 8081, cache cleared, file watching on). Do not start a second Expo server in this folder and do not use `CI=1 expo start`: a server without file watching, or one running while a pull, merge or branch switch rewrites files, serves `Requiring unknown module "NNNN"`. The post-checkout / post-merge hooks restart a running server automatically.
 
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 

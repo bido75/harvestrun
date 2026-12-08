@@ -1,0 +1,7 @@
+#!/bin/sh
+# A branch switch rewrites files under any running Expo server, which then serves
+# `Requiring unknown module "NNNN"`. Restart it with a clean cache (only if one is running).
+# $3 is 1 for a branch switch and 0 for a file checkout; skip file checkouts and no-op switches.
+[ "$3" = "1" ] || exit 0
+[ "$1" = "$2" ] && exit 0
+node scripts/dev-web.mjs --after-git || true
