@@ -22,10 +22,13 @@ export default function Onboarding() {
   const { me, reloadMe } = useSession();
   const params = useLocalSearchParams<{ role?: Role }>();
   const roles = (me?.roles ?? []).filter((r) => r !== 'admin') as Exclude<Role, 'admin'>[];
-  const [role, setRole] = useState<Exclude<Role, 'admin'>>((params.role as never) ?? roles[0] ?? 'customer');
+  const [picked, setRole] = useState<Exclude<Role, 'admin'>>((params.role as never) ?? roles[0] ?? 'customer');
   const { run, busy, error } = useAction();
   if (!me) return null;
   const act = async (key: string, fn: () => Promise<unknown>) => { await run(key, fn); await reloadMe(); };
+  // The link or an earlier tab may name a role this account doesn't hold (e.g. an admin-only account):
+  // fall back to a role it has, and render no checklist when the profile has none for it.
+  const role = roles.includes(picked) ? picked : roles[0] ?? picked;
   const ob = me.onboarding[role];
   const missing = (['customer', 'farmer', 'gig_worker'] as const).filter((r) => !roles.includes(r));
 
@@ -35,9 +38,10 @@ export default function Onboarding() {
         <H1>Set up your account</H1>
         {roles.length > 1 ? <Segmented value={role} onChange={setRole} options={roles.map((r) => ({ value: r, label: { customer: 'Customer', farmer: 'Farmer', gig_worker: 'Gig worker' }[r] }))} /> : null}
         {error ? <Notice>{error}</Notice> : null}
-        {role === 'customer' ? <CustomerSteps me={me} act={act} busy={busy} /> : null}
-        {role === 'farmer' ? <FarmerSteps me={me} act={act} busy={busy} /> : null}
-        {role === 'gig_worker' ? <WorkerSteps me={me} act={act} busy={busy} /> : null}
+        {!ob ? <Notice tone="amber">This account has no {role.replace('_', ' ')} setup yet. Add the role below to start it.</Notice> : null}
+        {role === 'customer' && me.onboarding.customer ? <CustomerSteps me={me} act={act} busy={busy} /> : null}
+        {role === 'farmer' && me.onboarding.farmer ? <FarmerSteps me={me} act={act} busy={busy} /> : null}
+        {role === 'gig_worker' && me.onboarding.gig_worker ? <WorkerSteps me={me} act={act} busy={busy} /> : null}
         {ob?.complete ? <Button title="Continue" onPress={() => router.replace('/')} /> : null}
         {missing.length ? (
           <Card tone="alt">

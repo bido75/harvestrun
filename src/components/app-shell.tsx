@@ -3,6 +3,7 @@ import { useEffect, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space } from '@/constants/theme';
+import { watchWifiForDeviceModels } from '@/lib/ai/native-gemma';
 import { api } from '@/lib/api';
 import { useRealtimeConnected } from '@/lib/realtime';
 import { useSession, type Role } from '@/lib/session';
@@ -28,6 +29,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (status === 'signed_out' && !PUBLIC.includes(path)) router.replace('/sign-in');
     if (status === 'signed_in' && PUBLIC.includes(path)) router.replace('/');
   }, [status, path]);
+
+  // Farmers and workers get the on-device Gemma models fetched automatically on Wi-Fi.
+  const fieldUser = status === 'signed_in' && !!me?.roles.some((r) => r === 'farmer' || r === 'gig_worker');
+  useEffect(() => {
+    if (!fieldUser) return;
+    return watchWifiForDeviceModels(() => api.get<{ models: { name: string; url: string }[] }>('/api/v1/ai/device-models'));
+  }, [fieldUser]);
 
   const tabs = ROLE_TABS.filter((t) => me?.roles.includes(t.role));
   return (

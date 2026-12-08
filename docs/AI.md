@@ -6,7 +6,7 @@ Gemma gives recommendations, photo checks and tool calls. Deterministic code sti
 
 | Feature | Model (role) | Where it runs today | Fallback |
 |---|---|---|---|
-| Pickup photo check (cooler, sealed packaging, USDA label) | Gemma 4 E2B (`vision`) | Server via `/api/v1/ai/inspect-pickup`. On-device once the dev build has the native module | "Unavailable". The 40°F and photo rules still apply |
+| Pickup photo check (cooler, sealed packaging, USDA label) | Gemma 4 E2B (`vision`) | On-device in the dev/store build once the model has downloaded, else server via `/api/v1/ai/inspect-pickup` | "Unavailable". The 40°F and photo rules still apply |
 | Onboarding cooler pre-screen (insulated cooler, ice packs, condition) | Gemma 4 E2B (`vision`) | On-device first, else server via `/api/v1/ai/inspect-equipment`. A confident "no cooler" asks for a retake | "Unavailable". An admin approves every cooler either way |
 | Offline actions (clock-in/out, crates, weights, delivery photo) | FunctionGemma 270M for voice | Hash-chained queue replayed to `/api/v1/sync`; geofence and 40°F rules re-checked on replay | Same queue, typed instead of spoken |
 | Voice copilot (`finalize_order_weight`, `log_harvest_crates`, `post_urgent_shift`, `verify_cold_chain_temp`) | FunctionGemma 270M (`tools`) | Server via `/api/v1/ai/voice-command`. On-device in the dev build | Built-in grammar parser that works offline |
@@ -17,7 +17,23 @@ Gemma gives recommendations, photo checks and tool calls. Deterministic code sti
 
 Voice commands never run until the user taps **Confirm**. Confirmed actions go through the offline queue, so a command works the same way with or without signal. Each queued event is hash-chained with SHA-256 and replayed once per `client_event_id`. A replay that no longer applies, such as an order that is already ready, comes back as a conflict.
 
-## Turning on the server models (Ollama)
+## Turning on the server models
+
+The server tries two providers in order. If one is missing, fails, times out or returns an answer that fails validation, the next one runs, then the deterministic fallback.
+
+1. **Local server (optional):** any OpenAI-compatible endpoint at `AI_BASE_URL`, such as Ollama.
+2. **Hosted Gemma on the Gemini API (recommended):** set `GEMINI_API_KEY`. No GPU or downloads needed.
+
+### Hosted Gemma (Gemini API)
+
+1. Create a key at https://aistudio.google.com/apikey.
+2. Put it in `.env`: `GEMINI_API_KEY=...`
+3. Restart `expo start`, because env vars load at startup.
+4. Check Admin → AI. "Google Gemini API (hosted Gemma)" should show Reachable with ✓ next to each model.
+
+Default model: `gemma-4-26b-a4b-it` for every role. `gemma-4-31b-it` was often too slow or busy on the free tier in live tests, so set `GEMINI_MODEL_DEEP=gemma-4-31b-it` only on a paid tier. Admin evidence review gets a 45 s budget. Override them with `GEMINI_MODEL_*`. Each hosted call has a 25 s budget (`GEMINI_TIMEOUT_MS`). When Google answers "high demand" (HTTP 429/503), the app retries once, then switches to the backup model (`GEMINI_MODEL_FALLBACK`, 26B by default) within the same budget. Hosted Gemma also reads PDF compliance documents, which the local path can't.
+
+### Local server (Ollama)
 
 1. Download the models. Expect several GB each:
    ```
@@ -26,7 +42,7 @@ Voice commands never run until the user taps **Confirm**. Confirmed actions go t
    ```
    On a machine with a 24 GB+ GPU (or a hosted vLLM/Vertex endpoint), also pull or serve `gemma4:26b` and `gemma4:31b` and set `AI_MODEL_FAST` and `AI_MODEL_DEEP` to those tags.
 2. Set `AI_BASE_URL=http://localhost:11434/v1` in `.env`. The env keys are documented in `.env.example`.
-3. Restart `expo start`, because env vars load at startup.
+3. Restart `expo start`.
 4. Check the endpoint at Admin → AI, or with `GET /api/v1/ai/status`.
 
 The 26B and 31B models need about 18 to 20 GB of GPU memory or RAM. A 16 GB machine with no GPU should map every role to `gemma4:e2b` and raise `AI_TIMEOUT_MS`.
@@ -35,7 +51,7 @@ The 26B and 31B models need about 18 to 20 GB of GPU memory or RAM. A 16 GB mach
 
 The Android module lives in `modules/harvestrun-gemma` and is autolinked into dev and store builds. It wraps Google AI Edge LiteRT-LM (`litertlm-android` 0.18.1). Expo Go and web don't have it, so they use the server path.
 
-- **Models are downloaded after install.** Workers and farmers see an **On-device AI** card. The list comes from `GET /api/v1/ai/device-models`, and only https URLs are accepted.
+- **Models download automatically after install.** When a farmer or worker is signed in and the phone is on Wi-Fi, the app fetches any missing model in the background (vision first), and again whenever the phone joins Wi-Fi. A failed download is retried on the next launch, or from the **On-device AI** card. The weights are too big to put inside the app package. The list comes from `GET /api/v1/ai/device-models`, and only https URLs are accepted.
   - `AI_DEVICE_MODEL_URL_VISION` defaults to `litert-community/gemma-4-E2B-it-litert-lm` on Hugging Face (about 2.6 GB, Apache-2.0).
   - `AI_DEVICE_MODEL_URL_TOOLS` is empty. Set it to a FunctionGemma 270M `.litertlm` file once you have one, for example a converted output of `ml/train_harvestrun_gemma.py`. Until then, voice commands use the server, then the offline parser.
 - **Running the models:**
