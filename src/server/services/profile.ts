@@ -13,6 +13,7 @@ import { me } from './accounts';
 import { myScanHistory } from './id-pass';
 import { notifyMany } from './notify';
 import { listAddresses, savePaymentMethod } from './onboarding';
+import { userHasLitigationHold } from './retention';
 import { assertOwnUpload } from './uploads';
 
 const PREF_COLS = ['push_order_updates', 'sms_order_updates', 'push_shift_alerts', 'sms_shift_alerts', 'push_compliance', 'sms_compliance', 'push_payouts', 'sms_payouts',
@@ -305,6 +306,8 @@ export async function deactivationBlockers(c: Db, userId: string) {
   if (r!.shifts) out.push(`${r!.shifts} farm shift(s) you are booked on or waiting for approval`);
   if (r!.farm_shifts) out.push(`${r!.farm_shifts} filled shift(s) at your farm`);
   if (r!.pending_payouts) out.push(`${r!.pending_payouts} payout(s) still settling`);
+  // Records tied to an incident under legal hold cannot be anonymized until compliance releases the hold.
+  if (await userHasLitigationHold(c, userId)) out.push('a safety or legal review that needs your records kept for now (contact support)');
   return out;
 }
 

@@ -1,5 +1,5 @@
 import { ChatPanel } from '@/components/chat';
-import { RateCard } from '@/components/safety';
+import { RateCard, ReportProblem } from '@/components/safety';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { Image, View } from 'react-native';
@@ -157,6 +157,7 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       ) : null}
       {o.status !== 'cancelled' ? <Row wrap><ChatPanel orderId={o.id} title="Message customer or driver" /></Row> : null}
       {o.status === 'delivered' ? <RateCard orderId={o.id} targets={o.driver_id ? ['worker', 'customer'] : ['customer']} existing={o.my_reviews ?? []} /> : null}
+      {o.status !== 'cancelled' ? <ReportProblem orderId={o.id} subjects={o.driver_id ? ['driver', 'customer'] : ['customer']} /> : null}
     </Card>
   );
 }

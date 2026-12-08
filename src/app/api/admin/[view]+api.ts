@@ -1,4 +1,5 @@
 import { ADMIN_SUB_ROLES } from '@/domain/admin';
+import { SEVERITIES } from '@/domain/incidents';
 import { BACKGROUND_POLICIES } from '@/domain/worker-gates';
 import { notFound } from '@/server/errors';
 import { route, z, zId } from '@/server/http';
@@ -7,6 +8,7 @@ import * as console_ from '@/server/services/admin-console';
 import { optimizeBatches } from '@/server/services/batches';
 import { runComplianceWatchdog } from '@/server/services/compliance-watchdog';
 import { runWatchdog } from '@/server/services/watchdog';
+import * as incidents from '@/server/services/incidents';
 import * as gates from '@/server/services/worker-gates';
 
 const note = z.string().trim().max(1000).nullish();
@@ -44,7 +46,9 @@ const views: Record<string, ReturnType<typeof route<any, any>>> = {
   disputes: route({ admin: 'disputes.view', query: z.object({ status: z.enum(['open', 'closed', 'all']).default('open') }) }, ({ query }) => console_.disputeList(query.status)),
   dispute: route({ admin: 'disputes.view', query: z.object({ id: zId }) }, ({ query }) => console_.disputeDetail(query.id)),
   'claim-packet': route({ admin: 'disputes.resolve', query: z.object({ id: zId }) }, ({ ctx, query, ip }) => console_.claimPacket(ctx.userId, query.id, ip)),
-  legal: route({ admin: 'workers.screen' }, async () => ({ documents: await gates.legalDocumentList(), background_check_policy: await gates.currentBackgroundPolicy() })),
+  legal: route({ admin: 'workers.screen' }, async () => ({ documents: await gates.legalDocumentList(), background_check_policy: await gates.currentBackgroundPolicy(),
+    auto_suspend_severe_reports: await incidents.autoSuspendPolicy() })),
+  'incident-detail': route({ admin: 'safety.respond', query: z.object({ id: zId }) }, ({ query }) => incidents.incidentDetail(query.id)),
   finance: route({ admin: 'finance.view', query: z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }) }, ({ query }) => console_.finance(query.days)),
 };
 
@@ -107,6 +111,15 @@ const actions: Record<string, ReturnType<typeof route<any, any>>> = {
     ({ ctx, body, ip }) => console_.forceAssignShift(ctx.userId, body.shift_id, body.worker_id, body, ip)),
   'geofence-override': route({ admin: 'dispatch.override', body: z.object({ shift_id: zId, event: z.enum(['clock_in', 'clock_out']), crates: z.number().int().min(0).max(10000).nullish(), reason_code: reason, note: z.string().trim().min(5).max(1000) }) },
     ({ ctx, body, ip }) => console_.geofenceOverride(ctx.userId, body.shift_id, body, ip)),
+  'incident-severity': route({ admin: 'safety.respond', body: z.object({ incident_id: zId, severity: z.enum(SEVERITIES), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => incidents.setIncidentSeverity(ctx.userId, body.incident_id, body.severity, body, ip)),
+  'incident-hold': route({ admin: 'compliance.legal', body: z.object({ incident_id: zId, hold: z.boolean(), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => incidents.setIncidentHold(ctx.userId, body.incident_id, body.hold, body, ip)),
+  'incident-snapshot': route({ admin: 'safety.respond', body: z.object({ incident_id: zId }) }, ({ ctx, body, ip }) => incidents.snapshotEvidence(ctx.userId, body.incident_id, ip)),
+  'review-flag-clear': route({ admin: 'workers.screen', body: z.object({ worker_id: zId, reason_code: reason, note }) },
+    ({ ctx, body, ip }) => incidents.clearReviewFlag(ctx.userId, body.worker_id, body, ip)),
+  'auto-suspend-policy': route({ admin: 'compliance.legal', body: z.object({ on: z.boolean(), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => incidents.setAutoSuspendPolicy(ctx.userId, body.on, body, ip)),
   incident: route({ admin: 'safety.respond', body: z.object({ incident_id: zId, action: z.enum(['acknowledge', 'resolve']), note: z.string().max(1000).nullish() }) },
     ({ ctx, body, ip }) => console_.respondIncident(ctx.userId, body.incident_id, body.action, body.note ?? null, ip)),
   'optimize-batches': route({ admin: 'dispatch.override', body: z.object({ replan: z.boolean().default(false) }) }, ({ ctx, body }) => optimizeBatches(ctx.userId, body)),
