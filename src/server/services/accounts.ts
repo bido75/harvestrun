@@ -7,6 +7,7 @@ import { audit } from '../http';
 import { sendEmail, sendSms } from '../providers/messaging';
 import * as pay from '../providers/payments';
 import { passSummary } from './id-pass';
+import { agreementsIn, evaluateIn, tierSummaryIn } from './worker-gates';
 
 const SELF_SERVE_ROLES: UserRole[] = ['customer', 'farmer', 'gig_worker'];
 
@@ -144,8 +145,12 @@ export async function addRole(userId: string, role: UserRole, ip: string) {
 
 /** Everything the app shell needs: profile, roles, onboarding checklist per role, provider modes. */
 export async function me(userId: string) {
+  // Keep the cached tier flags (read by the claim guards) in step with what the checklist shows.
+  await asService(async (c) => {
+    if (await one(c, "select 1 from user_roles where user_id = $1 and role = 'gig_worker'", [userId])) await evaluateIn(c, userId);
+  });
   return asUser(userId, async (c) => {
-    const u = await one<Record<string, unknown>>(c, `select id, email, phone, full_name, email_verified_at, phone_verified_at, active_role, w9_status, w9_signed_at,
+    const u = await one<Record<string, unknown>>(c, `select id, email, phone, full_name, email_verified_at, phone_verified_at, active_role, w9_status, w9_signed_at, date_of_birth::text as date_of_birth, state_code,
       stripe_customer_id is not null as has_stripe_customer, stripe_account_id is not null as has_connect_account,
       stripe_charges_enabled, stripe_payouts_enabled, stripe_details_submitted from users where id = $1`, [userId]);
     const roles = (await many<{ role: UserRole }>(c, 'select role from user_roles where user_id = $1', [userId])).map((r) => r.role);
@@ -180,6 +185,7 @@ async function farmerOnboarding(c: Db, userId: string, u: Record<string, unknown
   const docs = await many<{ farm_id: string; doc_type: string; status: string; expires_at: string | null }>(c,
     'select farm_id, doc_type, status, expires_at from farm_compliance_docs where farm_id = any($1::uuid[])', [farms.map((f) => f.id)]);
   const payouts = pay.provider() === 'ledger' ? true : !!u.stripe_payouts_enabled;
+  const legal = await agreementsIn(c, userId, 'farmer');
   const today = new Date().toISOString().slice(0, 10);
   const steps = {
     farm_profile: farms.length > 0,
@@ -189,14 +195,17 @@ async function farmerOnboarding(c: Db, userId: string, u: Record<string, unknown
     liability_insurance: docs.some((d) => d.doc_type === 'liability_insurance' && d.status === 'approved' && (!d.expires_at || String(d.expires_at).slice(0, 10) >= today)),
     w9: u.w9_status !== 'not_started' && !!u.w9_status,
     farm_approved: farms.some((f) => f.onboarding_status === 'approved'),
+    // Only agreements marked enforced block; counsel-review drafts are shown but never block.
+    agreements: !legal.blocking.length,
   };
   const ready = steps.farm_profile && steps.payouts && steps.farm_approved;
   return {
     steps,
-    complete: ready && steps.food_safety && steps.wps_attestation && steps.liability_insurance && steps.w9,
+    agreements_outstanding: legal.outstanding.length,
+    complete: ready && steps.food_safety && steps.wps_attestation && steps.liability_insurance && steps.w9 && steps.agreements,
     // Spec hard gate: nothing is listed or sold until an admin-verified farm is approved.
     can_accept_orders: ready && steps.food_safety,
-    can_post_shifts: ready && steps.wps_attestation,
+    can_post_shifts: ready && steps.wps_attestation && steps.agreements,
     farms: farms.map((f) => ({ ...f, meat_verified: !!(f.usda_inspection_number && f.inspection_verified_at), docs: docs.filter((d) => d.farm_id === f.id) })),
   };
 }
@@ -215,7 +224,15 @@ async function workerOnboarding(c: Db, userId: string, u: Record<string, unknown
     payouts: pay.provider() === 'ledger' ? true : !!u.stripe_payouts_enabled,
     cooler: w?.cooler_status ?? 'none',
     farm_labor: w?.labor_status ?? 'none',
+    identity_basics: !!u.date_of_birth && !!u.state_code,
+    gov_id: (w?.identity_status as string | undefined) ?? 'none',
+    gps_permission: !!w?.gps_permission_granted,
+    equipment: (w?.equipment_status as string | undefined) ?? 'none',
   };
+  // Tier 1 / 2 / 3 checklist, badges and the background check policy (rules: src/domain/worker-gates.ts).
+  const tiers = w ? await tierSummaryIn(c, userId) : null;
   const profile = w ? { ...w, checkr_candidate_id: undefined, vin: w.vin ? `***${String(w.vin).slice(-6)}` : null } : null;
-  return { steps, complete: steps.vehicle && steps.vin_verified && steps.contractor_agreement && steps.background && steps.w9 && steps.payouts, profile };
+  // Ready to work = Approved Worker (Tier 2). Background checks are enforced per gig by the policy, so a farm-only
+  // worker can start supervised shifts while delivery gigs still show "background check not clear yet".
+  return { steps, complete: !!tiers && (tiers.tier2.met || tiers.grace.active), profile, tiers };
 }

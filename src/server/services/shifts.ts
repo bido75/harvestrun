@@ -7,6 +7,7 @@ import { audit, log } from '../http';
 import * as pay from '../providers/payments';
 import { notify, notifyMany } from './notify';
 import { processPendingTransfers, writeShiftLedger } from './settlement';
+import { agreementsIn, evaluateIn, evaluateWorkerTierStatus } from './worker-gates';
 
 export interface ShiftInput {
   title: string;
@@ -18,6 +19,8 @@ export interface ShiftInput {
   estimated_crates?: number | null;
   requires_cooler_vehicle?: boolean;
   requires_heavy_lifting?: boolean;
+  /** Tractors, forklifts, skid steers: needs an approved equipment operator with the Trusted Worker badge. */
+  requires_equipment?: boolean;
   wps_confirmed: boolean;
   water_shade_confirmed: boolean;
   start_time: string;
@@ -50,12 +53,14 @@ export async function createShift(userId: string, farmId: string, i: ShiftInput,
     if (!f.wps_attested_at) throw invalid('Attest to the EPA Worker Protection Standard in Compliance before posting shifts');
     if (f.onboarding_status !== 'approved') throw invalid('Your farm must pass compliance review before posting shifts');
     if (!f.can_post_labor_shifts || f.suspended_at) throw invalid('Posting labor shifts is paused for this farm. Check Compliance for the document HarvestRun needs.');
+    const legal = await asService((sc) => agreementsIn(sc, userId, 'farmer'));
+    if (legal.blocking.length) throw invalid('Accept the updated HarvestRun agreements in Set up before posting shifts');
     const s = await one<{ id: string }>(c,
       `insert into farm_shifts (farm_id, title, description, task_type, pay_type, rate_cents, estimated_hours, estimated_crates, requires_cooler_vehicle,
-         requires_heavy_lifting, wps_confirmed, water_shade_confirmed, start_time, end_time)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id`,
+         requires_heavy_lifting, wps_confirmed, water_shade_confirmed, start_time, end_time, requires_equipment)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) returning id`,
       [farmId, i.title, i.description ?? null, i.task_type, i.pay_type, i.rate_cents, i.estimated_hours, i.estimated_crates ?? null, !!i.requires_cooler_vehicle,
-       !!i.requires_heavy_lifting, i.wps_confirmed, i.water_shade_confirmed, i.start_time, i.end_time]);
+       !!i.requires_heavy_lifting, i.wps_confirmed, i.water_shade_confirmed, i.start_time, i.end_time, !!i.requires_equipment]);
     await audit(c, userId, 'shift.created', 'farm_shift', s!.id, { rate: i.rate_cents }, ip);
     // Alert approved workers who are online nearby (in-app + SMS/push).
     const nearby = await asService((sc) => many<{ user_id: string }>(sc,
@@ -75,9 +80,9 @@ export async function updateShift(userId: string, shiftId: string, i: ShiftInput
     if (s.status !== 'open') throw conflict('Only open shifts can be edited. Cancel it instead.');
     await c.query(
       `update farm_shifts set title=$2, description=$3, task_type=$4, pay_type=$5, rate_cents=$6, estimated_hours=$7, estimated_crates=$8, requires_cooler_vehicle=$9,
-         requires_heavy_lifting=$10, wps_confirmed=$11, water_shade_confirmed=$12, start_time=$13, end_time=$14, updated_at=now() where id=$1`,
+         requires_heavy_lifting=$10, wps_confirmed=$11, water_shade_confirmed=$12, start_time=$13, end_time=$14, requires_equipment=$15, updated_at=now() where id=$1`,
       [shiftId, i.title, i.description ?? null, i.task_type, i.pay_type, i.rate_cents, i.estimated_hours, i.estimated_crates ?? null, !!i.requires_cooler_vehicle,
-       !!i.requires_heavy_lifting, i.wps_confirmed, i.water_shade_confirmed, i.start_time, i.end_time]);
+       !!i.requires_heavy_lifting, i.wps_confirmed, i.water_shade_confirmed, i.start_time, i.end_time, !!i.requires_equipment]);
     await audit(c, userId, 'shift.updated', 'farm_shift', shiftId, {}, ip);
   });
 }
@@ -105,14 +110,20 @@ export async function farmShifts(userId: string, farmId?: string) {
 }
 
 export async function workerShifts(userId: string, here?: { lat: number; lng: number }) {
-  await asService((c) => c.query('select app.release_stale_claims()'));
+  await asService(async (c) => {
+    await c.query('select app.release_stale_claims()');
+    await evaluateIn(c, userId);
+  });
   return asUser(userId, async (c) => {
     const w = await one<{ farm_labor_approved: boolean; has_insulated_cooler: boolean; loc: { lat: number; lng: number } | null }>(c,
       `select farm_labor_approved, has_insulated_cooler, case when current_location is null then null else ${geoJson('current_location')} end as loc from worker_profiles where user_id = $1`, [userId]);
     const origin = here ?? w?.loc ?? null;
-    const open = await many(c,
+    const open = await many<Record<string, unknown> & { id: string; requires_cooler_vehicle: boolean; compliance_reason: string | null }>(c,
       `select ${SHIFT_COLS},
-              case when $2::float8 is null then null else round((st_distance(f.location, st_makepoint($3, $2)::geography) / 1609.344)::numeric, 1) end as miles_away
+              case when $2::float8 is null then null else round((st_distance(f.location, st_makepoint($3, $2)::geography) / 1609.344)::numeric, 1) end as miles_away,
+              app.worker_tier_block_reason($1,
+                case when s.requires_equipment then 'equipment' when s.task_type = 'hybrid_pick_deliver' then 'hybrid_pick_deliver' else 'farm_shift' end,
+                array[f.state_code::text]) as compliance_reason
          from farm_shifts s join farms f on f.id = s.farm_id left join app.user_names w on w.id = s.worker_id
         where s.status = 'open' and s.end_time > now() order by miles_away nulls last, s.start_time limit 100`,
       [userId, origin?.lat ?? null, origin?.lng ?? null]);
@@ -126,13 +137,17 @@ export async function workerShifts(userId: string, here?: { lat: number; lng: nu
     return {
       blocked_reason: blocked,
       shifts_hidden: shiftsHidden,
-      open: (shiftsHidden ? [] : open).map((s) => ({ ...s, blocked_reason: blocked ?? ((s as { requires_cooler_vehicle: boolean }).requires_cooler_vehicle && !w?.has_insulated_cooler ? 'Needs a verified cooler vehicle' : null) })),
+      open: (shiftsHidden ? [] : open).map((s) => {
+        const { compliance_reason, ...rest } = s;
+        return { ...rest, blocked_reason: compliance_reason ?? blocked ?? (rest.requires_cooler_vehicle && !w?.has_insulated_cooler ? 'Needs a verified cooler vehicle' : null) };
+      }),
       mine: mine.map((s) => ({ ...s, timecard: cards.find((t) => t.shift_id === s.id) ?? null })),
     };
   });
 }
 
 export async function claimShift(userId: string, shiftId: string, ip: string) {
+  await evaluateWorkerTierStatus(userId);
   return asService(async (c) => {
     const s = await one<{ farm_id: string; title: string; start_time: string }>(c, 'select * from app.claim_shift($1, $2)', [shiftId, userId]);
     const f = await one<{ owner_id: string }>(c, 'select owner_id from farms where id = $1', [s!.farm_id]);

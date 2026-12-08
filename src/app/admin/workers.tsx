@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
 import { AuditHistory, type AuditRow } from '@/components/admin/audit-history';
+import { TierBadges } from '@/components/compliance';
 import { DocViewer, Feedback, ReasonPicker, daysLabel, expiryTone, pretty, useAdminAction } from '@/components/admin/shell';
 import { Badge, Button, Card, Chip, Columns, Divider, Empty, Field, Grid, H2, H3, Loading, Notice, P, Row, Segmented } from '@/components/ui';
 import { BULK_APPROVE_CONFIDENCE, FCRA_WAITING_DAYS, RETAKE_TEMPLATES } from '@/domain/admin';
@@ -14,11 +15,11 @@ type WorkerRow = { user_id: string; full_name: string; email: string; vehicle_ty
   fcra_pre_adverse_at: string | null; background_updated_at: string | null; strike_count: number };
 
 export default function AdminWorkers() {
-  const [tab, setTab] = useState<'screening' | 'gear'>('screening');
+  const [tab, setTab] = useState<'screening' | 'gear' | 'legal'>('screening');
   return (
     <View style={{ gap: 12 }}>
-      <Segmented value={tab} onChange={setTab} options={[{ value: 'screening', label: 'Background & FCRA' }, { value: 'gear', label: 'Gear, vehicle & ID' }]} />
-      {tab === 'screening' ? <Screening /> : <Gear />}
+      <Segmented value={tab} onChange={setTab} options={[{ value: 'screening', label: 'Background & FCRA' }, { value: 'gear', label: 'Gear, vehicle & ID' }, { value: 'legal', label: 'Agreements & policy' }]} />
+      {tab === 'screening' ? <Screening /> : tab === 'gear' ? <Gear /> : <Legal />}
     </View>
   );
 }
@@ -113,7 +114,9 @@ type GearRow = { user_id: string; full_name: string; vehicle_type: string; vin: 
   vehicle_body_class: string | null; vehicle_verified: boolean; vehicle_verify_note: string | null; license_last4: string | null;
   cooler_status: string; cooler_upload_id: string | null; insurance_status: string; insurance_policy_number: string | null; insurance_expires_at: string | null; insurance_upload_id: string | null;
   license_status: string; license_expires_at: string | null; license_upload_id: string | null; driving_suspended_at: string | null; driving_suspended_reason: string | null;
-  ai_verdict: string | null; ai_source: string | null; ai_confidence: number | null; ai_tags: string[] | null; ai_warnings: string[] | null; ai_approved: boolean | null };
+  ai_verdict: string | null; ai_source: string | null; ai_confidence: number | null; ai_tags: string[] | null; ai_warnings: string[] | null; ai_approved: boolean | null;
+  identity_status: string; identity_upload_id: string | null; identity_doc_type: string | null; equipment_status: string; equipment_experience: string | null;
+  tier1_identity_verified: boolean; tier2_active_worker: boolean; tier3_trusted_worker: boolean };
 
 const daysTo = (d: string | null) => (d ? Math.round((Date.parse(`${d.slice(0, 10)}T00:00:00Z`) - Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00Z`)) / 86_400_000) : null);
 
@@ -140,6 +143,7 @@ function GearCard({ w }: { w: GearRow }) {
     <Card>
       <Row style={{ justifyContent: 'space-between' }} wrap>
         <H3>{w.full_name}</H3>
+        <TierBadges badges={[w.tier1_identity_verified && 'Identity Verified', w.tier2_active_worker && 'Approved Worker', w.tier3_trusted_worker && 'Trusted Worker'].filter((b): b is string => !!b)} />
         {w.driving_suspended_at ? <Badge tone="red">Driving paused: {w.driving_suspended_reason}</Badge> : null}
       </Row>
       <P small muted>VIN {w.vin ?? 'not entered'} · NHTSA: {[w.vehicle_year, w.vehicle_make, w.vehicle_model].filter(Boolean).join(' ') || '–'} · {w.vehicle_body_class ?? 'no body class'} · declared {pretty(w.vehicle_type)}
@@ -159,19 +163,35 @@ function GearCard({ w }: { w: GearRow }) {
         <GearItem workerId={w.user_id} item="insurance" title="Auto insurance" status={w.insurance_status} uploadId={w.insurance_upload_id}
           meta={<View style={{ gap: 4 }}><P small>Policy {w.insurance_policy_number ?? '–'}</P>
             <Badge tone={expiryTone(daysTo(w.insurance_expires_at))}>{w.insurance_expires_at ? `${w.insurance_expires_at.slice(0, 10)} · ${daysLabel(daysTo(w.insurance_expires_at))}` : 'no expiry on file'}</Badge></View>} />
+        {w.identity_status !== 'none' ? (
+          <GearItem workerId={w.user_id} item="identity" title="Government ID" status={w.identity_status} uploadId={w.identity_upload_id}
+            meta={<P small muted>{pretty(w.identity_doc_type ?? 'other')} · check the name and date of birth match the account</P>} />
+        ) : null}
+        {w.equipment_status !== 'none' ? (
+          <GearItem workerId={w.user_id} item="equipment" title="Equipment operator" status={w.equipment_status} uploadId={null}
+            meta={<P small>{w.equipment_experience ?? 'No experience given'}</P>} />
+        ) : null}
       </Grid>
     </Card>
   );
 }
 
-function GearItem({ workerId, item, title, status, uploadId, meta }: { workerId: string; item: 'cooler' | 'license' | 'insurance'; title: string; status: string; uploadId: string | null; meta: ReactNode }) {
+const REJECT_REASONS: Record<'cooler' | 'license' | 'insurance' | 'identity' | 'equipment', string[]> = {
+  cooler: ['cooler_not_insulated', 'no_ice_packs_visible', 'photo_unclear'],
+  license: ['license_expired', 'license_unreadable', 'photo_unclear'],
+  insurance: ['insurance_expired', 'insurance_name_mismatch', 'vin_mismatch', 'photo_unclear'],
+  identity: ['id_unreadable', 'id_expired', 'id_name_mismatch', 'photo_unclear'],
+  equipment: ['equipment_experience_insufficient'],
+};
+
+function GearItem({ workerId, item, title, status, uploadId, meta }: { workerId: string; item: keyof typeof REJECT_REASONS; title: string; status: string; uploadId: string | null; meta: ReactNode }) {
   const { run, busy, error } = useAdminAction();
   const [reason, setReason] = useState<string | null>(null);
-  const reasons = item === 'cooler' ? ['cooler_not_insulated', 'no_ice_packs_visible', 'photo_unclear'] : item === 'license' ? ['license_expired', 'license_unreadable', 'photo_unclear'] : ['insurance_expired', 'insurance_name_mismatch', 'vin_mismatch', 'photo_unclear'];
+  const reasons = REJECT_REASONS[item];
   return (
     <View style={{ gap: 6 }}>
       <Row style={{ justifyContent: 'space-between' }}><P style={{ fontWeight: '700' }}>{title}</P><Badge tone={status === 'approved' ? 'green' : status === 'pending' ? 'amber' : status === 'rejected' ? 'red' : 'gray'}>{status}</Badge></Row>
-      <DocViewer uploadId={uploadId} height={180} label={title} />
+      {uploadId ? <DocViewer uploadId={uploadId} height={180} label={title} /> : null}
       {meta}
       {status === 'pending' ? (
         <>
@@ -184,6 +204,49 @@ function GearItem({ workerId, item, title, status, uploadId, meta }: { workerId:
         </>
       ) : null}
       {error ? <Notice>{error}</Notice> : null}
+    </View>
+  );
+}
+
+type LegalDoc = { id: string; doc_key: string; version: string; title: string; state_code: string | null; enforced: boolean; is_active: boolean; published_at: string; acceptances: number };
+type Policy = 'all_paid_gigs' | 'home_delivery_and_high_risk' | 'high_risk_only';
+const POLICY_LABEL: Record<Policy, string> = { all_paid_gigs: 'All paid gigs', home_delivery_and_high_risk: 'Home deliveries + high-risk', high_risk_only: 'High-risk only' };
+
+/** Background check policy and which agreement versions block work. Changes need a reason code and step-up. */
+function Legal() {
+  const { data } = useApi<{ documents: LegalDoc[]; background_check_policy: Policy }>('/api/admin/legal');
+  const { run, busy, error, notice } = useAdminAction();
+  const [reason, setReason] = useState<string | null>(null);
+  if (!data) return <Loading />;
+  const current = data.documents.filter((d) => d.is_active);
+  return (
+    <View style={{ gap: 12 }}>
+      <Feedback error={error} notice={notice} />
+      <ReasonPicker group="legal_policy" value={reason} onChange={setReason} label="Reason code (needed for any change here)" />
+      <Card>
+        <H3>Background check policy</H3>
+        <P small muted>Which gigs need a clear Checkr report before they can be claimed. Tier 2 (Approved Worker) is always needed for paid gigs.</P>
+        <Segmented value={data.background_check_policy} onChange={(policy) => reason && run('policy', () => api.post('/api/admin/background-policy', { policy, reason_code: reason }), 'Policy updated')}
+          options={(Object.keys(POLICY_LABEL) as Policy[]).map((p) => ({ value: p, label: POLICY_LABEL[p] }))} />
+        {!reason ? <P small muted>Pick a reason code above to change it.</P> : null}
+      </Card>
+      <Card>
+        <H3>Agreements</H3>
+        <P small muted>Drafts are shown to people but never block work. Enforce a version only after counsel approves it: anyone who has not accepted it is then paused until they do.</P>
+        {current.map((d) => (
+          <Row key={d.id} wrap style={{ justifyContent: 'space-between', paddingVertical: 4 }}>
+            <View style={{ flexShrink: 1 }}>
+              <P style={{ fontWeight: '600' }}>{d.title}</P>
+              <P small muted>{d.doc_key} · v{d.version} · {d.acceptances} accepted</P>
+            </View>
+            <Row>
+              <Badge tone={d.enforced ? 'red' : 'gray'}>{d.enforced ? 'Enforced' : 'Not enforced'}</Badge>
+              <Button small variant={d.enforced ? 'secondary' : 'primary'} title={d.enforced ? 'Stop enforcing' : 'Enforce'} disabled={!reason} busy={busy === d.id}
+                onPress={() => run(d.id, () => api.post('/api/admin/legal-enforce', { document_id: d.id, enforced: !d.enforced, reason_code: reason }), d.enforced ? 'No longer enforced' : 'Enforced')} />
+            </Row>
+          </Row>
+        ))}
+      </Card>
     </View>
   );
 }

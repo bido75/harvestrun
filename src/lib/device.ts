@@ -90,3 +90,9 @@ export async function pickPortrait(liveSelfie: boolean): Promise<string | null> 
   const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1] });
   return r.canceled ? null : r.assets[0].uri;
 }
+
+/** Asks for foreground location permission (gig check-ins, geofenced clock-ins, SOS). Returns whether it was granted. */
+export async function locationPermission(): Promise<boolean> {
+  const perm = await Location.requestForegroundPermissionsAsync();
+  return perm.status === 'granted';
+}

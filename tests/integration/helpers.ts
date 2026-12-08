@@ -52,3 +52,19 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const SEAL = { package_count: 1, farmer_verified_temp_f: 36 };
 /** The courier's by-eye cross-check, used when no AI model answers. */
 export const MANUAL = { label: true, count: true, seal: true, cooler: true };
+
+/**
+ * Fill in the Tier 1 and Tier 2 basics (verified phone, DOB, home state, government ID, selfie, W-9, emergency
+ * contact, GPS permission) for test workers created with raw SQL, so claim tests exercise the gear rules they
+ * are about. Work tracks (licence/insurance, farm labor) and background status stay as each test sets them.
+ */
+export async function makeTierReady(ids: string[], state = 'MD') {
+  await sql(`update users set phone_verified_at = coalesce(phone_verified_at, now()), email_verified_at = coalesce(email_verified_at, now()),
+               date_of_birth = coalesce(date_of_birth, date '1990-01-01'), state_code = coalesce(state_code, $2),
+               w9_status = case when w9_status = 'not_started' then 'submitted' else w9_status end, w9_legal_name = coalesce(w9_legal_name, full_name)
+             where id = any($1::uuid[])`, [ids, state]);
+  await sql(`update worker_profiles set identity_status = 'approved', last_selfie_verified_at = coalesce(last_selfie_verified_at, now()),
+               emergency_contact_name = coalesce(emergency_contact_name, 'Test Contact'), emergency_contact_phone = coalesce(emergency_contact_phone, '+15555550100'),
+               gps_permission_granted = true, contractor_agreement_at = coalesce(contractor_agreement_at, now())
+             where user_id = any($1::uuid[])`, [ids]);
+}

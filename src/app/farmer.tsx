@@ -363,13 +363,13 @@ const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pa
 function Shifts({ farmId, canPost }: { farmId: string; canPost: boolean }) {
   const { data } = useApi<Shift[]>(`/api/farms/${farmId}/shifts`);
   const { run, busy, error } = useAction();
-  const [s, setS] = useState(() => ({ title: '', task_type: 'harvest' as Shift['task_type'], pay_type: 'hourly' as Shift['pay_type'], rate: '18.00', date: localDate(new Date(Date.now() + 86400_000)), start: '07:00', end: '11:00', crates: '', heavy: true, cooler: false, wps: false, water: false }));
+  const [s, setS] = useState(() => ({ title: '', task_type: 'harvest' as Shift['task_type'], pay_type: 'hourly' as Shift['pay_type'], rate: '18.00', date: localDate(new Date(Date.now() + 86400_000)), start: '07:00', end: '11:00', crates: '', heavy: true, equipment: false, cooler: false, wps: false, water: false }));
   const [open, setOpen] = useState(false);
   const post = async () => {
     const start = new Date(`${s.date}T${s.start}:00`), end = new Date(`${s.date}T${s.end}:00`);
     const ok = await run('post', () => api.post(`/api/farms/${farmId}/shifts`, {
       title: s.title, task_type: s.task_type, pay_type: s.pay_type, rate_cents: Math.round(Number(s.rate) * 100), estimated_hours: Math.max(0.5, (end.getTime() - start.getTime()) / 3600_000),
-      estimated_crates: s.crates ? Number(s.crates) : null, requires_heavy_lifting: s.heavy, requires_cooler_vehicle: s.cooler, wps_confirmed: s.wps, water_shade_confirmed: s.water,
+      estimated_crates: s.crates ? Number(s.crates) : null, requires_heavy_lifting: s.heavy, requires_equipment: s.equipment, requires_cooler_vehicle: s.cooler, wps_confirmed: s.wps, water_shade_confirmed: s.water,
       start_time: start.toISOString(), end_time: end.toISOString(),
     }));
     if (ok !== undefined) setOpen(false);
@@ -397,6 +397,7 @@ function Shifts({ farmId, canPost }: { farmId: string; canPost: boolean }) {
             <Field label="End (HH:MM)" value={s.end} onChangeText={(v) => setS({ ...s, end: v })} />
           </Row>
           <ToggleRow label="Heavy lifting (50 lb)" value={s.heavy} onChange={(v) => setS({ ...s, heavy: v })} />
+          <ToggleRow label="Operates equipment" hint="Tractor, harvester, forklift or skid steer. Only approved operators with the Trusted Worker badge can claim it." value={s.equipment} onChange={(v) => setS({ ...s, equipment: v })} />
           <ToggleRow label="Needs a cooler vehicle" value={s.cooler} onChange={(v) => setS({ ...s, cooler: v })} />
           <ToggleRow label="WPS safety training & clearance confirmed" value={s.wps} onChange={(v) => setS({ ...s, wps: v })} />
           <ToggleRow label="Water, shade and rest breaks provided" value={s.water} onChange={(v) => setS({ ...s, water: v })} />

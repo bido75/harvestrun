@@ -44,7 +44,7 @@ export interface Quote {
 export interface Address { id: string; label: string; address: string; gate_notes: string | null; is_default: boolean; location: Point }
 export interface Shift {
   id: string; farm_id: string; worker_id: string | null; title: string; description: string | null; task_type: 'harvest' | 'packing' | 'livestock_prep' | 'hybrid_pick_deliver';
-  pay_type: 'hourly' | 'per_crate'; rate_cents: number; estimated_hours: number; estimated_crates: number | null; requires_cooler_vehicle: boolean; requires_heavy_lifting: boolean;
+  pay_type: 'hourly' | 'per_crate'; rate_cents: number; estimated_hours: number; estimated_crates: number | null; requires_cooler_vehicle: boolean; requires_heavy_lifting: boolean; requires_equipment?: boolean;
   start_time: string; end_time: string; status: string; claim_expires_at: string | null; total_worker_payout_cents: number | null; platform_fee_cents: number | null;
   farm_name: string; farm_address: string; farm_location: Point; worker_name: string | null; miles_away?: number | null; blocked_reason?: string | null; cancel_reason?: string | null;
   timecard?: { clock_in_at: string; clock_in_distance_m: number; clock_out_at: string | null; clock_out_distance_m: number | null; crates_logged: number | null;

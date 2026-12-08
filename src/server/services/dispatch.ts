@@ -16,6 +16,7 @@ import { processPendingTransfers, writeOrderLedger } from './settlement';
 import { assertOwnUpload } from './uploads';
 import { advanceBatch } from './batches';
 import { releaseStaleDrivers } from './watchdog';
+import { evaluateWorkerTierStatus } from './worker-gates';
 
 /** Hard cap on how far the gig board looks; the worker's own radius preference (5-50 mi) can only narrow it. */
 const FEED_RADIUS_M = 50 * 1609.344;
@@ -23,6 +24,7 @@ const FEED_RADIUS_M = 50 * 1609.344;
 export async function feed(userId: string, here?: { lat: number; lng: number }) {
   // Same rule the watchdog runs every minute; running it on read keeps the board honest between runs.
   await releaseStaleDrivers().catch((e) => log('warn', { msg: 'stale claim release failed', error: String(e) }));
+  await evaluateWorkerTierStatus(userId);
   // Service context: the feed is a redacted projection (no customer identity or exact address) authorized by the gig_worker role.
   return asService(async (c) => {
     const me = await one<{ is_online: boolean; loc: { lat: number; lng: number } | null }>(c,
@@ -40,7 +42,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
               case when $2::float8 is null then null else round((st_distance(f.location, st_makepoint($3, $2)::geography) / 1609.344)::numeric, 1) end as miles_to_farm,
               o.livestock_fulfillment, o.requires_livestock_hauler,
               (select coalesce(json_agg(la.ear_tag order by la.ear_tag), '[]') from livestock_animals la where la.reserved_order_id = o.id) as ear_tags,
-              coalesce(app.worker_block_reason($1, o.requires_cold_chain, o.total_estimated_weight_lbs, o.mode),
+              coalesce(app.worker_block_reason($1, o.requires_cold_chain, o.total_estimated_weight_lbs, o.mode, o.farm_id, o.requires_livestock_hauler),
                        app.livestock_block_reason($1, o.requires_livestock_hauler)) as blocked_reason
          from orders o join farms f on f.id = o.farm_id
          join payments p on p.order_id = o.id and p.status in ('requires_capture', 'succeeded')
@@ -68,6 +70,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
 }
 
 export async function claim(userId: string, orderId: string, ip: string) {
+  await evaluateWorkerTierStatus(userId);
   await asService(async (c) => {
     const busy = await one(c, "select 1 from orders where driver_id = $1 and status in ('pending','preparing','ready_for_pickup','in_transit') limit 3 offset 2", [userId]);
     if (busy) throw conflict('Finish your current deliveries before claiming more (limit 3)');

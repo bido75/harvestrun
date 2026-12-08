@@ -8,6 +8,7 @@ import { audit, log } from '../http';
 import { sendSms } from '../providers/messaging';
 import { notify, notifyMany } from './notify';
 import { assertOwnUpload } from './uploads';
+import { evaluateIn } from './worker-gates';
 
 // ---------------------------------------------------------------------------
 // Selfie check: a live selfie is reviewed by an admin; approval clears the gate.
@@ -61,6 +62,7 @@ export async function reviewSelfie(adminId: string, checkId: string, approve: bo
       await notify(c, s.worker_id, 'selfie_required', 'Selfie not accepted', note ?? 'Please take a clear, well-lit selfie of your face.', {});
     }
     await audit(c, adminId, approve ? 'selfie.approved' : 'selfie.rejected', 'selfie_check', checkId, { worker_id: s.worker_id }, ip);
+    await evaluateIn(c, s.worker_id);
     return { status: approve ? 'approved' : 'rejected' };
   }, adminId);
 }

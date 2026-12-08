@@ -12,7 +12,7 @@ import { hashPassword } from '@/server/auth';
 import { pool } from '@/server/db';
 import { env } from '@/server/env';
 import { processPendingTransfers } from '@/server/services/settlement';
-import { call, IDS, JPEG, PASSWORD, sql } from './helpers';
+import { call, IDS, JPEG, PASSWORD, sql, makeTierReady } from './helpers';
 
 const T: Record<string, string> = {};
 const U = {
@@ -61,6 +61,7 @@ beforeAll(async () => {
     await sql(`insert into worker_profiles (user_id, vehicle_type, background_status, contractor_agreement_at, farm_labor_approved, labor_status)
                values ($1, 'suv', 'clear', now(), true, 'approved')`, [id]);
   }
+  await makeTierReady([U.driver, U.screened, U.coolerHigh, U.coolerLow]);
   await sql(`insert into farms (id, owner_id, name, location, address, fsma_attested_at, wps_attested_at, usda_inspection_number, inspection_verified_at, onboarding_status)
              values ($1, $2, 'Pasture Test Farm', 'SRID=4326;POINT(-75.9 39.7)', '1 Test Rd', now(), now(), 'EST-777', now(), 'approved')`, [FARM, U.farmer]);
   await sql(`insert into farm_compliance_docs (id, farm_id, doc_type, inspection_number, status, reviewed_at, expires_at) values
