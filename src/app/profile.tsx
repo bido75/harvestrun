@@ -50,8 +50,8 @@ export default function ProfileCenter() {
   // Back from Stripe's hosted card page: save the new card right away, without waiting for the webhook.
   useEffect(() => {
     if (params.setup !== 'success') return;
-    api.post('/api/onboarding/payment-method-refresh', params.session_id ? { session_id: params.session_id } : {})
-      .catch(() => {}).finally(() => { router.setParams({ setup: undefined, session_id: undefined }); reloadMe(); });
+    void api.post('/api/onboarding/payment-method-refresh', params.session_id ? { session_id: params.session_id } : {})
+      .catch(() => {}).finally(() => { router.setParams({ setup: undefined, session_id: undefined }); void reloadMe(); });
   }, [params.setup, params.session_id, reloadMe]);
 
   if (!me) return null;
