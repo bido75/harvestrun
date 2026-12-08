@@ -3,10 +3,12 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { Badge, Button, Card, Chip, Field, H1, H2, H3, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { api } from '@/lib/api';
-import { currentFix, pickDocument, takePhoto } from '@/lib/device';
+import { AgreementsStep, PhoneVerify, POLICY_TEXT, TierProgress } from '@/components/compliance';
+import { currentFix, locationPermission, pickDocument, takePhoto, takeSelfie } from '@/lib/device';
 import { inspectEquipmentPhoto, type InspectionOutcome } from '@/lib/ai/vision';
 import { openHosted, useAction } from '@/lib/hooks';
 import { useSession, type Me, type Role } from '@/lib/session';
+import { useApi } from '@/lib/use-api';
 
 const Step = ({ n, title, done, children }: { n: number; title: string; done: boolean | string; children?: React.ReactNode }) => (
   <Card tone={done === true ? 'alt' : undefined}>
@@ -106,6 +108,7 @@ function CustomerSteps({ me, act, busy }: StepProps) {
 }
 
 function FarmerSteps({ me, act, busy }: StepProps) {
+  const { reloadMe } = useSession();
   const o = me.onboarding.farmer!;
   const farm = o.farms[0];
   const [f, setF] = useState({ name: '', tagline: '', address: '', operating_hours: '', pickup_instructions: '', supports_hybrid_pick: false });
@@ -159,6 +162,9 @@ function FarmerSteps({ me, act, busy }: StepProps) {
             })} />
           </Step>
           <Step n={6} title="Tax form (W-9)" done={o.steps.w9}><W9Form act={act} busy={busy} /></Step>
+          <Step n={7} title="Agreements" done={o.steps.agreements && !o.agreements_outstanding}>
+            <AgreementsStep role="farmer" onAccepted={reloadMe} />
+          </Step>
           <Card tone={farm.onboarding_status === 'approved' ? 'alt' : undefined}>
             <Row style={{ justifyContent: 'space-between' }}>
               <H3>Listing status</H3>
@@ -189,33 +195,127 @@ function W9Form({ act, busy }: Pick<StepProps, 'act' | 'busy'>) {
   );
 }
 
+const Section = ({ title, hint, met }: { title: string; hint: string; met: boolean }) => (
+  <View style={{ gap: 2, marginTop: 8 }}>
+    <Row style={{ justifyContent: 'space-between' }}>
+      <H2>{title}</H2>
+      {met ? <Badge>Unlocked</Badge> : null}
+    </Row>
+    <P small muted>{hint}</P>
+  </View>
+);
+
+const GOV_ID_TYPES = [{ value: 'drivers_license', label: "Driver's license" }, { value: 'state_id', label: 'State ID' }, { value: 'passport', label: 'Passport' }] as const;
+const isoDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+
 function WorkerSteps({ me, act, busy }: StepProps) {
+  const { reloadMe } = useSession();
   const o = me.onboarding.gig_worker!;
+  const tiers = o.tiers;
+  const t1missing = tiers?.tier1.missing ?? [];
+  const selfie = useApi<{ latest: { status: string; note: string | null } | null }>('/api/v1/selfie', 0);
   const [vehicle, setVehicle] = useState<'sedan' | 'suv' | 'pickup_truck' | 'refrigerated_van'>((o.profile?.vehicle_type as never) ?? 'sedan');
   const [desc, setDesc] = useState('');
   const [last4, setLast4] = useState('');
   const [vin, setVin] = useState('');
   const [gear, setGear] = useState<InspectionOutcome | null>(null);
   const [ec, setEc] = useState({ name: o.profile?.emergency_contact_name ?? '', phone: o.profile?.emergency_contact_phone ?? '' });
+  const [basics, setBasics] = useState({ date_of_birth: me.user.date_of_birth ?? '', state_code: me.user.state_code ?? '' });
+  const [idType, setIdType] = useState<(typeof GOV_ID_TYPES)[number]['value']>('drivers_license');
+  const [dd, setDd] = useState({ license_expires_at: '', insurance_policy_number: '', insurance_expires_at: '', license_upload_id: '', insurance_upload_id: '' });
+  const [experience, setExperience] = useState('');
+  const latestSelfie = selfie.data?.latest;
+  const selfieDone = !t1missing.includes('Selfie check approved');
+  const driverDocs = [o.profile?.license_status, o.profile?.insurance_status];
+  const driverDocsState = driverDocs.every((x) => x === 'approved') ? true : driverDocs.includes('rejected') ? 'rejected' : driverDocs.some((x) => x === 'pending') ? 'pending' : 'none';
+  const uploadDoc = (key: 'license_upload_id' | 'insurance_upload_id') => act(key, async () => {
+    const d = await pickDocument(); if (!d) return;
+    const id = await api.upload('compliance_doc', d.uri, d.mime);
+    setDd((x) => ({ ...x, [key]: id }));
+  });
   return (
     <>
-      <Step n={1} title="Vehicle and license" done={o.steps.vehicle}>
+      {tiers ? <TierProgress tiers={tiers} /> : null}
+
+      <Section title="Tier 1 · Identity Verified" met={!!tiers?.tier1.met} hint="Confirms you are who you say you are. No background check at this step." />
+      <Step n={1} title="Verify your phone" done={!!me.user.phone_verified_at}>
+        <PhoneVerify phone={me.user.phone} onDone={reloadMe} />
+      </Step>
+      <Step n={2} title="Date of birth and home state" done={o.steps.identity_basics}>
+        <P small muted>You must be 18 or older. Your state decides which state terms apply to you.</P>
+        <Field label="Date of birth (YYYY-MM-DD)" value={basics.date_of_birth} onChangeText={(v) => setBasics({ ...basics, date_of_birth: v })} placeholder="1994-05-21" />
+        <Field label="Home state (2 letters)" value={basics.state_code} onChangeText={(v) => setBasics({ ...basics, state_code: v.toUpperCase() })} maxLength={2} autoCapitalize="characters" placeholder="MD" />
+        <Button title="Save" busy={busy === 'basics'} disabled={!isoDate(basics.date_of_birth) || !/^[A-Z]{2}$/.test(basics.state_code)} onPress={() => act('basics', () => api.post('/api/onboarding/identity', basics))} />
+      </Step>
+      <Step n={3} title="Government ID" done={o.steps.gov_id === 'approved' ? true : o.steps.gov_id}>
+        <P small muted>A clear photo of the front of a current government ID. A person checks it, usually the same day. {"An approved driver's license also counts."}</P>
+        <Segmented value={idType} onChange={setIdType} options={GOV_ID_TYPES.map((t) => ({ value: t.value, label: t.label }))} />
+        <Button title={o.steps.gov_id === 'pending' ? 'Replace ID photo' : 'Upload ID photo'} busy={busy === 'govid'} onPress={() => act('govid', async () => {
+          const d = await pickDocument(); if (!d) return;
+          const id = await api.upload('compliance_doc', d.uri, d.mime);
+          await api.post('/api/onboarding/identity-doc', { upload_id: id, doc_type: idType });
+        })} />
+      </Step>
+      <Step n={4} title="Selfie check" done={selfieDone ? true : latestSelfie?.status ?? 'none'}>
+        <P small muted>A quick selfie so we can match you to your ID. A person reviews it.</P>
+        {latestSelfie?.status === 'rejected' ? <Notice tone="amber">Last selfie not accepted: {latestSelfie.note ?? 'try better light'}.</Notice> : null}
+        {latestSelfie?.status === 'pending' ? <P small>Submitted, waiting for review.</P> : (
+          <Button title="Take selfie" busy={busy === 'selfie'} onPress={() => act('selfie', async () => {
+            const uri = await takeSelfie(); if (!uri) return;
+            const id = await api.upload('selfie', uri);
+            await api.post('/api/v1/selfie', { upload_id: id });
+            await selfie.refresh();
+          })} />
+        )}
+      </Step>
+
+      <Section title="Tier 2 · Approved Worker" met={!!tiers?.tier2.met} hint="Unlocks paid gigs. Pick at least one work track below: delivery, farm shifts or equipment." />
+      <Step n={5} title="Agreements" done={o.steps.contractor_agreement && !tiers?.outstanding_agreements.length}>
+        <AgreementsStep role="gig_worker" onAccepted={reloadMe} />
+      </Step>
+      <Step n={6} title="Tax form (W-9)" done={o.steps.w9}><W9Form act={act} busy={busy} /></Step>
+      <Step n={7} title="Payouts (Stripe Connect)" done={o.steps.payouts}>
+        <Button title="Set up payouts" busy={busy === 'payouts'} onPress={() => act('payouts', async () => { const r = await api.post<{ url: string | null }>('/api/onboarding/payouts', { kind: 'gig_worker', return_path: '/onboarding' }); await openHosted(r.url); await api.post('/api/onboarding/payouts-refresh'); })} />
+      </Step>
+      <Step n={8} title="Emergency contact (for SOS)" done={o.steps.emergency_contact}>
+        <Field label="Name" value={ec.name} onChangeText={(v) => setEc({ ...ec, name: v })} />
+        <Field label="Mobile (+1…)" value={ec.phone} onChangeText={(v) => setEc({ ...ec, phone: v })} keyboardType="phone-pad" placeholder="+15555550123" />
+        <Button title="Save contact" busy={busy === 'ec'} disabled={!ec.name || !/^\+[1-9]\d{7,14}$/.test(ec.phone)} onPress={() => act('ec', () => api.post('/api/onboarding/emergency-contact', ec))} />
+      </Step>
+      <Step n={9} title="Location permission" done={o.steps.gps_permission}>
+        <P small muted>Used for gig check-ins, the farm clock-in geofence and SOS. We only track location while you are on a gig.</P>
+        <Button title="Allow location" busy={busy === 'gps'} onPress={() => act('gps', async () => {
+          const granted = await locationPermission();
+          await api.post('/api/onboarding/gps-permission', { granted });
+          if (!granted) throw new Error('Location is off. Turn it on for HarvestRun in your phone settings, then try again.');
+        })} />
+      </Step>
+
+      <H3>Delivery track</H3>
+      <Step n={10} title="Vehicle" done={o.steps.vehicle}>
         <Segmented value={vehicle} onChange={setVehicle} options={[{ value: 'sedan', label: 'Sedan' }, { value: 'suv', label: 'SUV' }, { value: 'pickup_truck', label: 'Pickup' }, { value: 'refrigerated_van', label: 'Reefer van' }]} />
         <Field label="Make, model, year" value={desc} onChangeText={setDesc} />
         <Field label="Driver's license, last 4" value={last4} onChangeText={setLast4} maxLength={4} autoCapitalize="characters" />
         <Button title="Save" busy={busy === 'veh'} onPress={() => act('veh', () => api.post('/api/onboarding/worker-profile', { vehicle_type: vehicle, vehicle_description: desc || null, license_last4: last4 || null }))} />
       </Step>
-      <Step n={2} title="VIN check (NHTSA)" done={o.steps.vin_verified}>
+      <Step n={11} title="VIN check (NHTSA)" done={o.steps.vin_verified}>
         <P small muted>We decode your VIN with the free NHTSA database and match the body type to the vehicle you chose. Orders over 40 lb need a verified SUV, pickup or van.</P>
         {o.profile?.vehicle_verify_note ? <Notice tone="amber">{o.profile.vehicle_verify_note}</Notice> : null}
         <Field label="17-character VIN" value={vin} onChangeText={(v) => setVin(v.toUpperCase())} maxLength={17} autoCapitalize="characters" />
         <Button title="Check VIN" busy={busy === 'vin'} disabled={!o.steps.vehicle || vin.length !== 17} onPress={() => act('vin', () => api.post('/api/onboarding/vin', { vin }))} />
       </Step>
-      <Step n={3} title="Independent contractor agreement" done={o.steps.contractor_agreement}>
-        <P small>You choose when to work and which gigs to accept, provide your own vehicle, and are paid per delivery or per shift as an independent contractor. You are responsible for your own taxes. You agree to follow cold-chain and food-safety rules and farm safety instructions.</P>
-        <Button title="I agree" busy={busy === 'agree'} disabled={!o.steps.vehicle} onPress={() => act('agree', () => api.post('/api/onboarding/contractor-agreement'))} />
+      <Step n={12} title="Driver's license and auto insurance" done={driverDocsState}>
+        <P small muted>Photos of your license and your insurance card. Both must be current; we remind you before they expire.</P>
+        <Field label="License expiry (YYYY-MM-DD)" value={dd.license_expires_at} onChangeText={(v) => setDd({ ...dd, license_expires_at: v })} placeholder="2029-03-14" />
+        <Button small variant="secondary" title={dd.license_upload_id ? '✓ License photo added' : 'Add license photo'} busy={busy === 'license_upload_id'} onPress={() => uploadDoc('license_upload_id')} />
+        <Field label="Insurance policy number" value={dd.insurance_policy_number} onChangeText={(v) => setDd({ ...dd, insurance_policy_number: v })} />
+        <Field label="Insurance expiry (YYYY-MM-DD)" value={dd.insurance_expires_at} onChangeText={(v) => setDd({ ...dd, insurance_expires_at: v })} placeholder="2027-06-30" />
+        <Button small variant="secondary" title={dd.insurance_upload_id ? '✓ Insurance card added' : 'Add insurance card photo'} busy={busy === 'insurance_upload_id'} onPress={() => uploadDoc('insurance_upload_id')} />
+        <Button title="Submit for review" busy={busy === 'dd'} disabled={!isoDate(dd.license_expires_at) || !isoDate(dd.insurance_expires_at) || dd.insurance_policy_number.length < 3 || !dd.license_upload_id || !dd.insurance_upload_id}
+          onPress={() => act('dd', () => api.post('/api/onboarding/driver-docs', dd))} />
       </Step>
-      <Step n={4} title="Background check (Checkr)" done={o.steps.background ? true : o.steps.background_status.replace('_', ' ')}>
+      <Step n={13} title="Background check (Checkr)" done={o.steps.background ? true : o.steps.background_status.replace('_', ' ')}>
+        <P small muted>{tiers ? POLICY_TEXT[tiers.background_check_policy] : ''}</P>
         <P small muted>{{
           not_started: 'Checkr runs the check. You enter your SSN and consent on Checkr\'s secure page, not in HarvestRun.',
           invitation_sent: 'Finish the Checkr form. Come back here when you are done.',
@@ -234,18 +334,9 @@ function WorkerSteps({ me, act, busy }: StepProps) {
         {['invitation_sent', 'pending'].includes(o.steps.background_status) ? (
           <Button small variant="secondary" title="Refresh status" busy={busy === 'bgr'} onPress={() => act('bgr', () => api.post('/api/onboarding/background-check-refresh'))} />
         ) : null}
+        {!o.steps.contractor_agreement ? <P small muted>Accept the contractor agreement first.</P> : null}
       </Step>
-      <Step n={5} title="Tax form (W-9)" done={o.steps.w9}><W9Form act={act} busy={busy} /></Step>
-      <Step n={6} title="Payouts (Stripe Connect)" done={o.steps.payouts}>
-        <Button title="Set up payouts" busy={busy === 'payouts'} onPress={() => act('payouts', async () => { const r = await api.post<{ url: string | null }>('/api/onboarding/payouts', { kind: 'gig_worker', return_path: '/onboarding' }); await openHosted(r.url); await api.post('/api/onboarding/payouts-refresh'); })} />
-      </Step>
-      <Step n={7} title="Emergency contact (for SOS)" done={o.steps.emergency_contact}>
-        <Field label="Name" value={ec.name} onChangeText={(v) => setEc({ ...ec, name: v })} />
-        <Field label="Mobile (+1…)" value={ec.phone} onChangeText={(v) => setEc({ ...ec, phone: v })} keyboardType="phone-pad" placeholder="+15555550123" />
-        <Button title="Save contact" busy={busy === 'ec'} disabled={!ec.name || !/^\+[1-9]\d{7,14}$/.test(ec.phone)} onPress={() => act('ec', () => api.post('/api/onboarding/emergency-contact', ec))} />
-      </Step>
-      <H2>Optional verifications</H2>
-      <Step n={8} title="Insulated cooler (cold-chain gigs)" done={o.steps.cooler === 'approved' ? true : o.steps.cooler}>
+      <Step n={14} title="Insulated cooler (cold-chain gigs, optional)" done={o.steps.cooler === 'approved' ? true : o.steps.cooler}>
         <P small muted>Photo of your insulated cooler or reefer in the vehicle. Unlocks meat and dairy deliveries.</P>
         <Button title="Take cooler photo" busy={busy === 'cooler'} disabled={!o.steps.vehicle} onPress={() => act('cooler', async () => {
           const uri = await takePhoto(); if (!uri) return;
@@ -259,9 +350,18 @@ function WorkerSteps({ me, act, busy }: StepProps) {
         {gear?.verdict === 'blocked' ? <Notice tone="amber">We could not see an insulated cooler in that photo{gear.result?.warnings.length ? `: ${gear.result.warnings.join('; ')}` : ''}. Try again with the lid open and ice packs visible.</Notice> : null}
         {gear && gear.verdict !== 'blocked' ? <P small muted>Photo sent for review{gear.verdict === 'approved' ? ' (looks good)' : ''}.</P> : null}
       </Step>
-      <Step n={9} title="Farm Labor readiness" done={o.steps.farm_labor === 'approved' ? true : o.steps.farm_labor}>
+
+      <H3>Farm shift track</H3>
+      <Step n={15} title="Farm Labor readiness" done={o.steps.farm_labor === 'approved' ? true : o.steps.farm_labor}>
         <P small>I can lift 50 lb, work outdoors in heat with breaks, and will follow WPS safety instructions on farms.</P>
-        <Button title="Request Farm Labor approval" busy={busy === 'labor'} disabled={!o.steps.vehicle} onPress={() => act('labor', () => api.post('/api/onboarding/farm-labor'))} />
+        <Button title="Request Farm Labor approval" busy={busy === 'labor'} onPress={() => act('labor', () => api.post('/api/onboarding/farm-labor'))} />
+      </Step>
+
+      <Section title="Tier 3 · Trusted Worker" met={!!tiers?.tier3.met} hint="Earned on the job: 10 completed gigs or $1,000 earned, with clean standing. Unlocks equipment gigs." />
+      <Step n={16} title="Equipment operator" done={o.steps.equipment === 'approved' ? true : o.steps.equipment}>
+        <P small muted>Tractors, harvesters, forklifts. Tell us what you have run and for how long. Equipment gigs also need Trusted Worker and a clear background check.</P>
+        <Field label="Your equipment experience" value={experience} onChangeText={setExperience} multiline placeholder="3 seasons on a compact tractor and a skid steer at a vegetable farm" />
+        <Button title="Request equipment approval" busy={busy === 'equip'} disabled={experience.trim().length < 10} onPress={() => act('equip', () => api.post('/api/onboarding/equipment-operator', { experience }))} />
       </Step>
     </>
   );

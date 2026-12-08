@@ -5,6 +5,7 @@ import { DeviceAiCard, VoiceCopilot } from '@/components/ai';
 import { NotificationsCard } from '@/components/notifications';
 import { ZeroTouchPickup } from '@/components/pickup';
 import { ChatPanel } from '@/components/chat';
+import { TierBadges } from '@/components/compliance';
 import { RateCard, SelfieCheck, SosButton } from '@/components/safety';
 import { Badge, Button, Card, Columns, Empty, Field, Grid, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { WalletCard } from '@/components/wallet-card';
@@ -60,13 +61,14 @@ export default function WorkerApp() {
   const { data: wallet } = useApi<Wallet>(ob?.complete ? '/api/wallet' : null);
   const gear: Gear = { cooler: verified.cooler && carrying.cooler !== false, truck: verified.truck && carrying.truck !== false, labor: verified.labor && carrying.labor !== false };
   if (!ob) return <Screen><Loading /></Screen>;
-  if (!ob.complete) return <Screen><Notice tone="amber">Finish vehicle, agreement, background check and payouts to start taking gigs.</Notice><Button title="Continue setup" onPress={() => router.push({ pathname: '/onboarding', params: { role: 'gig_worker' } })} /></Screen>;
+  if (!ob.complete) return <Screen><Notice tone="amber">Finish Tier 2 (Approved Worker) to start taking paid gigs: identity, agreements, W-9, payouts and one work track.</Notice><Button title="Continue setup" onPress={() => router.push({ pathname: '/onboarding', params: { role: 'gig_worker' } })} /></Screen>;
   return (
     <Screen>
       <Row style={{ justifyContent: 'space-between' }} wrap>
         <H1>Hi {me!.user.full_name.split(' ')[0]}</H1>
         <Row wrap gap={6}>
           <Badge tone="gray">{ob.profile?.vehicle_type.replace('_', ' ')}</Badge>
+          {ob.tiers ? <TierBadges badges={ob.tiers.badges} /> : null}
           {ob.profile?.has_insulated_cooler ? <Badge tone="cold">❄️ Cooler verified</Badge> : null}
           {ob.profile?.farm_labor_approved ? <Badge>🌾 Farm Labor</Badge> : null}
           <Badge tone="amber">★ {ob.profile?.rating} ({ob.profile?.rating_count})</Badge>
@@ -74,6 +76,10 @@ export default function WorkerApp() {
           {wallet ? <Badge>💰 Wallet {money(wallet.pending + wallet.settled)}</Badge> : null}
         </Row>
       </Row>
+      {ob.tiers?.grace.active && ob.tiers.grace.until ? (
+        <Notice tone="amber">{`Finish Tier 1 and Tier 2 by ${new Date(`${ob.tiers.grace.until}T12:00:00`).toLocaleDateString()} to keep taking gigs.`}</Notice>
+      ) : null}
+      {ob.tiers?.grace.active ? <Button small variant="secondary" title="Finish verification" onPress={() => router.push({ pathname: '/onboarding', params: { role: 'gig_worker' } })} /> : null}
       <SelfieCheck />
       <DeviceAiCard />
       <OnlineToggle online={!!ob.profile?.is_online} onChange={reloadMe} />
@@ -330,7 +336,7 @@ function Shifts({ gear }: { gear: Gear }) {
                 <P small muted>{s.farm_name} · {s.miles_away ?? '?'} mi · {TASK_LABEL[s.task_type]}</P>
                 <P small>{timeRange(s.start_time, s.end_time)} · {money(s.rate_cents)}/{s.pay_type === 'hourly' ? 'hr' : 'crate'} · ~{s.estimated_hours} h</P>
                 <P small muted>📍 Clock in at the farm (200 m geofence)</P>
-                <Row wrap gap={6}><Badge tone="cold">WPS cleared</Badge><Badge tone="cold">Water & shade</Badge>{s.requires_heavy_lifting ? <Badge tone="amber">Lifts 50 lb</Badge> : null}</Row>
+                <Row wrap gap={6}><Badge tone="cold">WPS cleared</Badge><Badge tone="cold">Water & shade</Badge>{s.requires_heavy_lifting ? <Badge tone="amber">Lifts 50 lb</Badge> : null}{s.requires_equipment ? <Badge tone="amber">🚜 Equipment</Badge> : null}</Row>
                 {s.blocked_reason ? <P small muted>🔒 {s.blocked_reason}</P> : <Button title="Claim shift" busy={busy === s.id} onPress={() => run(s.id, () => api.post(`/api/shifts/${s.id}/claim`))} />}
               </Card>
             );

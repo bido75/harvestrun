@@ -7,19 +7,23 @@ import type { PassRole, Ring } from '@/domain/id-pass';
 import type { CutSheet } from '@/domain/livestock';
 import type { LivestockFulfillment } from '@/domain/pricing';
 
+import type { TierStatus } from '@/components/compliance';
+
 export type Role = 'customer' | 'farmer' | 'gig_worker' | 'admin';
 
 export interface Me {
-  user: { id: string; email: string; full_name: string; phone: string | null; email_verified_at: string | null; phone_verified_at: string | null; stripe_payouts_enabled: boolean;
+  user: { id: string; email: string; full_name: string; phone: string | null; email_verified_at: string | null; phone_verified_at: string | null; stripe_payouts_enabled: boolean; date_of_birth: string | null; state_code: string | null;
     active_role: Role | null; w9_status: 'not_started' | 'submitted' | 'verified' };
   roles: Role[];
   onboarding: {
     customer?: { steps: { profile: boolean; address: boolean; payment_method: boolean }; complete: boolean; payment_method_label: string | null };
-    farmer?: { steps: { farm_profile: boolean; payouts: boolean; food_safety: boolean; wps_attestation: boolean; liability_insurance: boolean; w9: boolean; farm_approved: boolean }; complete: boolean; can_accept_orders: boolean; can_post_shifts: boolean;
+    farmer?: { steps: { farm_profile: boolean; payouts: boolean; food_safety: boolean; wps_attestation: boolean; liability_insurance: boolean; w9: boolean; farm_approved: boolean; agreements: boolean }; agreements_outstanding: number; complete: boolean; can_accept_orders: boolean; can_post_shifts: boolean;
       farms: { id: string; name: string; usda_inspection_number: string | null; meat_verified: boolean; fsma_attested_at: string | null; cold_storage_attested_at: string | null; wps_attested_at: string | null; onboarding_status: 'pending_docs' | 'under_review' | 'approved' | 'rejected'; onboarding_note: string | null;
         docs: { doc_type: string; status: string; expires_at: string | null }[] }[] };
-    gig_worker?: { steps: { vehicle: boolean; vin_verified: boolean; contractor_agreement: boolean; background: boolean; background_status: string; w9: boolean; emergency_contact: boolean; selfie_required: boolean; payouts: boolean; cooler: string; farm_labor: string }; complete: boolean;
-      profile: { vehicle_type: string; vin: string | null; vehicle_verified: boolean; vehicle_verify_note: string | null; vehicle_make: string | null; vehicle_model: string | null; vehicle_year: number | null; checkr_invitation_url: string | null; emergency_contact_name: string | null; emergency_contact_phone: string | null; is_online: boolean; has_insulated_cooler: boolean; farm_labor_approved: boolean; background_status: string; rating: number; rating_count: number } | null };
+    gig_worker?: { steps: { vehicle: boolean; vin_verified: boolean; contractor_agreement: boolean; background: boolean; background_status: string; w9: boolean; emergency_contact: boolean; selfie_required: boolean; payouts: boolean; cooler: string; farm_labor: string;
+      identity_basics: boolean; gov_id: string; gps_permission: boolean; equipment: string }; complete: boolean; tiers: TierStatus | null;
+      profile: { vehicle_type: string; vin: string | null; vehicle_verified: boolean; vehicle_verify_note: string | null; vehicle_make: string | null; vehicle_model: string | null; vehicle_year: number | null; checkr_invitation_url: string | null; emergency_contact_name: string | null; emergency_contact_phone: string | null; is_online: boolean; has_insulated_cooler: boolean; farm_labor_approved: boolean; background_status: string; rating: number; rating_count: number;
+        license_status?: string; insurance_status?: string; license_expires_at?: string | null; insurance_expires_at?: string | null; identity_status?: string; equipment_status?: string } | null };
   };
   unread_notifications: number;
   payments_provider: 'stripe' | 'ledger';

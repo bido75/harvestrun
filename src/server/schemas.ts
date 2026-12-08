@@ -25,6 +25,7 @@ export const farm = z.object({
   name: text(120), tagline: optText(200), description: optText(2000), address: text(300), location: zPoint.optional(),
   service_radius_miles: z.number().min(1).max(100).optional(), operating_hours: optText(200), pickup_instructions: optText(500),
   supports_express: z.boolean().optional(), supports_batch: z.boolean().optional(), supports_hybrid_pick: z.boolean().optional(),
+  state_code: z.string().regex(/^[A-Za-z]{2}$/).nullish(),
 });
 
 export const item = z.object({
@@ -72,6 +73,7 @@ export const shift = z.object({
   title: text(120), description: optText(1000), task_type: z.enum(['harvest', 'packing', 'livestock_prep', 'hybrid_pick_deliver']),
   pay_type: z.enum(['hourly', 'per_crate']), rate_cents: zCents.min(1), estimated_hours: z.number().positive().max(16),
   estimated_crates: z.number().int().min(0).nullish(), requires_cooler_vehicle: z.boolean().optional(), requires_heavy_lifting: z.boolean().optional(),
+  requires_equipment: z.boolean().optional(),
   wps_confirmed: z.boolean(), water_shade_confirmed: z.boolean(), start_time: z.string().datetime({ offset: true }), end_time: z.string().datetime({ offset: true }),
 });
 

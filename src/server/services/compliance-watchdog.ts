@@ -12,6 +12,7 @@ import { sendEmail } from '../providers/messaging';
 import { adminAudit } from './admin-audit';
 import { unpublishForCapabilities } from './admin-console';
 import { notify } from './notify';
+import { evaluateAllWorkers } from './worker-gates';
 import { recomputeFarmOnboarding } from './onboarding';
 
 const LOCK_KEY = 0x48524357; // "HRCW"
@@ -150,6 +151,8 @@ export async function runComplianceWatchdog(today = new Date()) {
       ['reminders', () => sendReminders(today)],
       ['farms', () => revokeExpiredFarmCapabilities(today)],
       ['workers', () => revokeExpiredWorkerCapabilities()],
+      // After the lockouts above: refresh every worker's Tier 1-3 flags (expiries, strikes and earnings move them).
+      ['tiers', () => evaluateAllWorkers()],
     ];
     for (const [name, fn] of steps) {
       try { out[name] = await fn(); } catch (e) { out[name] = { error: String(e instanceof Error ? e.message : e) }; log('error', { msg: 'compliance watchdog step failed', step: name, error: String(e) }); }

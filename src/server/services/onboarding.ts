@@ -8,10 +8,13 @@ import { geocode } from '../providers/maps';
 import * as checkr from '../providers/checkr';
 import { decodeVin } from '../providers/vin';
 import { matchVehicle, normalizeVin, vinProblem } from '@/domain/vehicle';
+import { ageOn, MIN_WORKER_AGE, stateFromAddress, US_STATE_CODES } from '@/domain/worker-gates';
 import * as pay from '../providers/payments';
 import { assertOwnUpload } from './uploads';
 import { notify, notifyMany } from './notify';
 import { me } from './accounts';
+import { evaluateIn, recordLegacyContractorAcceptance } from './worker-gates';
+import { recordRetention } from './retention';
 
 const returnUrl = (path: string) => `${env.publicUrl.replace(/\/$/, '')}${path}`;
 
@@ -164,6 +167,7 @@ export interface FarmInput {
   supports_express?: boolean;
   supports_batch?: boolean;
   supports_hybrid_pick?: boolean;
+  state_code?: string | null;
 }
 
 export async function upsertFarm(userId: string, input: FarmInput, farmId?: string) {
@@ -175,18 +179,21 @@ export async function upsertFarm(userId: string, input: FarmInput, farmId?: stri
     loc = { lat: g.lat, lng: g.lng };
     address = g.label;
   }
+  // The farm's state decides which state addendum workers and the farmer accept for its gigs.
+  const state = input.state_code?.toUpperCase() ?? stateFromAddress(address) ?? stateFromAddress(input.address);
+  if (state && !US_STATE_CODES.has(state)) throw invalid('Pick a US state');
   return asUser(userId, async (c) => {
     const vals = [input.name, input.tagline ?? null, input.description ?? null, address, point(loc!.lng, loc!.lat), input.service_radius_miles ?? 25,
-      input.operating_hours ?? null, input.pickup_instructions ?? null, input.supports_express ?? true, input.supports_batch ?? true, input.supports_hybrid_pick ?? false];
+      input.operating_hours ?? null, input.pickup_instructions ?? null, input.supports_express ?? true, input.supports_batch ?? true, input.supports_hybrid_pick ?? false, state ?? null];
     if (farmId) {
       const f = await one(c, `update farms set name=$2, tagline=$3, description=$4, address=$5, location=$6, service_radius_miles=$7, operating_hours=$8,
-          pickup_instructions=$9, supports_express=$10, supports_batch=$11, supports_hybrid_pick=$12, updated_at=now()
-        where id = $1 and owner_id = $13 returning id`, [farmId, ...vals, userId]);
+          pickup_instructions=$9, supports_express=$10, supports_batch=$11, supports_hybrid_pick=$12, state_code=coalesce($13, state_code), updated_at=now()
+        where id = $1 and owner_id = $14 returning id`, [farmId, ...vals, userId]);
       if (!f) throw notFound('Farm');
       return f;
     }
     return one(c, `insert into farms (name, tagline, description, address, location, service_radius_miles, operating_hours, pickup_instructions,
-        supports_express, supports_batch, supports_hybrid_pick, owner_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`, [...vals, userId]);
+        supports_express, supports_batch, supports_hybrid_pick, state_code, owner_id) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`, [...vals, userId]);
   });
 }
 
@@ -380,12 +387,68 @@ export async function saveEmergencyContact(userId: string, p: { name: string; ph
   }).then(() => me(userId));
 }
 
-export async function acceptContractorAgreement(userId: string, ip: string) {
-  return asUser(userId, async (c) => {
+export async function acceptContractorAgreement(userId: string, ip: string, userAgent: string | null = null) {
+  await asUser(userId, async (c) => {
     const r = await one(c, 'update worker_profiles set contractor_agreement_at = coalesce(contractor_agreement_at, now()) where user_id = $1 returning user_id', [userId]);
     if (!r) throw invalid('Add your vehicle details first');
     await audit(c, userId, 'worker.contractor_agreement', 'user', userId, {}, ip);
+  });
+  // Versioned evidence of which agreement text was accepted (the one-tap button and the agreements flow record the same row).
+  await asService((c) => recordLegacyContractorAcceptance(c, userId, { ip, userAgent }));
+  return me(userId);
+}
+
+// ---------------------------------------------------------------------------
+// 3-tier verification inputs (Tier 1 identity basics, Tier 2 GPS, equipment track)
+// ---------------------------------------------------------------------------
+
+/** Legal date of birth and home state (decides the state addendum). Workers must be 18 or older. */
+export async function saveIdentityBasics(userId: string, p: { date_of_birth: string; state_code: string }, ip: string) {
+  const state = p.state_code.toUpperCase();
+  if (!US_STATE_CODES.has(state)) throw invalid('Pick a US state');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  if (p.date_of_birth > todayIso || p.date_of_birth < '1900-01-01') throw invalid('Enter a valid date of birth');
+  return asService(async (c) => {
+    const roles = (await many<{ role: string }>(c, 'select role from user_roles where user_id = $1', [userId])).map((r) => r.role);
+    if (roles.includes('gig_worker') && ageOn(p.date_of_birth, todayIso) < MIN_WORKER_AGE) throw invalid(`Gig workers must be ${MIN_WORKER_AGE} or older`);
+    await c.query('update users set date_of_birth = $2, state_code = $3, updated_at = now() where id = $1', [userId, p.date_of_birth, state]);
+    await recordRetention(c, 'identity', userId);
+    await audit(c, userId, 'user.identity_basics', 'user', userId, { state_code: state }, ip);
+    if (roles.includes('gig_worker')) await evaluateIn(c, userId);
+  }, userId).then(() => me(userId));
+}
+
+/** The app reports the OS location permission; GPS during active gigs is a Tier 2 requirement. */
+export async function setGpsPermission(userId: string, granted: boolean) {
+  return asUser(userId, async (c) => {
+    const r = await one(c, `update worker_profiles set gps_permission_granted = $2, gps_permission_at = case when $2 then now() else gps_permission_at end
+                             where user_id = $1 returning user_id`, [userId, granted]);
+    if (!r) throw invalid('Add your vehicle details first');
   }).then(() => me(userId));
+}
+
+/** Government ID photo for workers without a driver's licence on file. Reviewed in the admin gear & ID queue. */
+export async function submitIdentityDoc(userId: string, p: { upload_id: string; doc_type: 'state_id' | 'passport' | 'drivers_license' | 'other' }) {
+  return asService(async (c) => {
+    await assertOwnUpload(c, userId, p.upload_id, ['compliance_doc', 'other']);
+    const w = await one<{ identity_status: string }>(c, 'select identity_status from worker_profiles where user_id = $1 for update', [userId]);
+    if (!w) throw invalid('Add your vehicle details first');
+    if (w.identity_status === 'approved') throw conflict('Your government ID is already verified');
+    await c.query("update worker_profiles set identity_status = 'pending', identity_upload_id = $2, identity_doc_type = $3 where user_id = $1", [userId, p.upload_id, p.doc_type]);
+    await recordRetention(c, 'identity', userId);
+    const admins = await many<{ user_id: string }>(c, "select user_id from user_roles where role = 'admin'");
+    await notifyMany(c, admins.map((a) => a.user_id), 'admin_queue', 'Government ID to review', 'A gig worker uploaded a government ID.', { worker_id: userId });
+  }, userId).then(() => me(userId));
+}
+
+/** Ask to be approved for equipment gigs (tractors, forklifts, skid steers). Needs Trusted Worker to claim. */
+export async function requestEquipmentOperator(userId: string, experience: string) {
+  return asService(async (c) => {
+    const w = await one<{ equipment_status: string }>(c, 'select equipment_status from worker_profiles where user_id = $1 for update', [userId]);
+    if (!w) throw invalid('Add your vehicle details first');
+    if (w.equipment_status === 'approved') throw conflict('You are already an approved equipment operator');
+    await c.query("update worker_profiles set equipment_status = 'pending', equipment_experience = $2 where user_id = $1", [userId, experience]);
+  }, userId).then(() => me(userId));
 }
 
 export async function submitCoolerVerification(userId: string, uploadId: string) {

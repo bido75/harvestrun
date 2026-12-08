@@ -15,7 +15,7 @@ export type AdminPermission =
   | 'console.view'
   | 'farms.review' | 'farms.capabilities' | 'farms.suspend'
   | 'workers.screen' | 'workers.fcra' | 'workers.gear'
-  | 'compliance.run_watchdog'
+  | 'compliance.run_watchdog' | 'compliance.legal'
   | 'dispatch.view' | 'dispatch.override' | 'safety.respond'
   | 'disputes.view' | 'disputes.resolve' | 'refunds.issue' | 'payouts.hold' | 'strikes.manage'
   | 'finance.view' | 'finance.commission'
@@ -24,7 +24,7 @@ export type AdminPermission =
 
 const ALL: AdminPermission[] = [
   'console.view', 'farms.review', 'farms.capabilities', 'farms.suspend', 'workers.screen', 'workers.fcra', 'workers.gear',
-  'compliance.run_watchdog', 'dispatch.view', 'dispatch.override', 'safety.respond', 'disputes.view', 'disputes.resolve',
+  'compliance.run_watchdog', 'compliance.legal', 'dispatch.view', 'dispatch.override', 'safety.respond', 'disputes.view', 'disputes.resolve',
   'refunds.issue', 'payouts.hold', 'strikes.manage', 'finance.view', 'finance.commission', 'users.view', 'users.suspend',
   'audit.view', 'team.manage',
 ];
@@ -33,7 +33,7 @@ export const ROLE_PERMISSIONS: Record<AdminSubRole, ReadonlySet<AdminPermission>
   super_admin: new Set(ALL),
   compliance_officer: new Set<AdminPermission>([
     'console.view', 'farms.review', 'farms.capabilities', 'farms.suspend', 'workers.screen', 'workers.fcra', 'workers.gear',
-    'compliance.run_watchdog', 'users.view', 'audit.view', 'safety.respond',
+    'compliance.run_watchdog', 'compliance.legal', 'users.view', 'audit.view', 'safety.respond',
   ]),
   dispatch_ops: new Set<AdminPermission>([
     'console.view', 'dispatch.view', 'dispatch.override', 'safety.respond', 'strikes.manage', 'users.view', 'disputes.view',
@@ -46,7 +46,7 @@ export const ROLE_PERMISSIONS: Record<AdminSubRole, ReadonlySet<AdminPermission>
 
 /** Actions that need a fresh re-authentication on this session (money, legal notices, access, bulk changes). */
 export const STEP_UP_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPermission>([
-  'workers.fcra', 'refunds.issue', 'payouts.hold', 'finance.commission', 'users.suspend', 'team.manage', 'farms.suspend',
+  'workers.fcra', 'refunds.issue', 'payouts.hold', 'finance.commission', 'users.suspend', 'team.manage', 'farms.suspend', 'compliance.legal',
 ]);
 export const STEP_UP_TTL_MINUTES = 10;
 
@@ -75,13 +75,15 @@ export const REASON_CODES = {
   farm_capability: ['initial_approval', 'compliance_lapse', 'food_safety_incident', 'farm_request', 'document_renewed', 'investigation'],
   farm_suspend: ['food_safety_incident', 'suspected_fraud', 'regulatory_order', 'repeated_disputes', 'reinstated'],
   fcra: ['individualized_assessment_clear', 'conviction_job_related', 'recent_serious_offense', 'driving_record', 'candidate_dispute', 'information_corrected'],
-  gear_reject: ['cooler_not_insulated', 'no_ice_packs_visible', 'photo_unclear', 'license_expired', 'license_unreadable', 'insurance_expired', 'insurance_name_mismatch', 'vin_mismatch'],
+  gear_reject: ['cooler_not_insulated', 'no_ice_packs_visible', 'photo_unclear', 'license_expired', 'license_unreadable', 'insurance_expired', 'insurance_name_mismatch', 'vin_mismatch',
+    'id_unreadable', 'id_expired', 'id_name_mismatch', 'equipment_experience_insufficient'],
   dispatch_override: ['rural_gps_drift', 'driver_unresponsive', 'driver_request', 'farm_request', 'customer_request', 'weather', 'vehicle_breakdown', 'safety'],
   refund: ['missing_item', 'damaged', 'warm_item', 'weight_discrepancy', 'late_delivery', 'goodwill'],
   payout_hold: ['dispute_open', 'fraud_review', 'chargeback', 'compliance_lapse', 'resolved'],
   strike: ['no_show', 'late_pickup', 'cold_chain_breach', 'customer_complaint', 'unsafe_driving', 'cleared_on_review'],
   commission: ['launch_promo', 'volume_tier', 'partnership', 'correction'],
   user_suspend: ['fraud', 'safety', 'policy_violation', 'reinstated'],
+  legal_policy: ['counsel_approved', 'policy_change', 'regulatory_change', 'correction'],
 } as const;
 export type ReasonGroup = keyof typeof REASON_CODES;
 export const isReason = (group: ReasonGroup, code: string) => (REASON_CODES[group] as readonly string[]).includes(code);
@@ -103,6 +105,10 @@ export const RETAKE_TEMPLATES: Record<string, string> = {
   insurance_expired: 'Your auto insurance card has expired. Upload your current policy card.',
   insurance_name_mismatch: 'The insurance policy must list you as a driver. Upload a card or declarations page that shows your name.',
   vin_mismatch: 'The vehicle on the insurance does not match the VIN you verified. Upload the policy for the vehicle you drive.',
+  id_unreadable: 'We could not read your ID. Retake the photo flat, with no glare, showing all four corners.',
+  id_expired: 'That ID has expired. Upload a current government-issued photo ID.',
+  id_name_mismatch: 'The name on the ID must match your legal name on HarvestRun. Upload an ID in your name or update your legal name.',
+  equipment_experience_insufficient: 'Equipment gigs need documented operating experience. Add details (machines, years, any certification) and request again.',
 };
 
 // ---------------------------------------------------------------------------

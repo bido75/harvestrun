@@ -1,6 +1,7 @@
 // Scheduled neighbourhood batch routes: group scheduled_batch orders into multi-stop loops with the
 // deterministic planner (perishability-first drop-offs, <= 90 min cold-chain transit, vehicle capacity),
 // let one eligible driver claim the whole loop, and close the route when every stop is done.
+import { evaluateWorkerTierStatus } from './worker-gates';
 import { perishabilityRank, planBatches, VEHICLE_CAPACITY_LBS, type PlanOrder } from '@/domain/ai/dispatch-plan';
 import { orderSplit } from '@/domain/pricing';
 import type { VehicleType } from '@/domain/types';
@@ -110,6 +111,7 @@ export async function listAllBatches() {
 
 /** One driver takes the whole loop. The route lock (forming → assigned) is the atomic step. */
 export async function claimBatch(userId: string, batchId: string, ip: string) {
+  await evaluateWorkerTierStatus(userId);
   await asService(async (c) => {
     const b = await one<{ status: string; driver_id: string | null; needs_cooler: boolean; total_weight_lbs: number; order_ids: string[] }>(c,
       'select status, driver_id, needs_cooler, total_weight_lbs::float8 as total_weight_lbs, order_ids from batch_routes where id = $1 for update', [batchId]);

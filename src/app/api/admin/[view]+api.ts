@@ -1,4 +1,5 @@
 import { ADMIN_SUB_ROLES } from '@/domain/admin';
+import { BACKGROUND_POLICIES } from '@/domain/worker-gates';
 import { notFound } from '@/server/errors';
 import { route, z, zId } from '@/server/http';
 import * as admin from '@/server/services/admin';
@@ -6,6 +7,7 @@ import * as console_ from '@/server/services/admin-console';
 import { optimizeBatches } from '@/server/services/batches';
 import { runComplianceWatchdog } from '@/server/services/compliance-watchdog';
 import { runWatchdog } from '@/server/services/watchdog';
+import * as gates from '@/server/services/worker-gates';
 
 const note = z.string().trim().max(1000).nullish();
 const reason = z.string().trim().min(2).max(60);
@@ -42,6 +44,7 @@ const views: Record<string, ReturnType<typeof route<any, any>>> = {
   disputes: route({ admin: 'disputes.view', query: z.object({ status: z.enum(['open', 'closed', 'all']).default('open') }) }, ({ query }) => console_.disputeList(query.status)),
   dispute: route({ admin: 'disputes.view', query: z.object({ id: zId }) }, ({ query }) => console_.disputeDetail(query.id)),
   'claim-packet': route({ admin: 'disputes.resolve', query: z.object({ id: zId }) }, ({ ctx, query, ip }) => console_.claimPacket(ctx.userId, query.id, ip)),
+  legal: route({ admin: 'workers.screen' }, async () => ({ documents: await gates.legalDocumentList(), background_check_policy: await gates.currentBackgroundPolicy() })),
   finance: route({ admin: 'finance.view', query: z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }) }, ({ query }) => console_.finance(query.days)),
 };
 
@@ -71,7 +74,7 @@ const actions: Record<string, ReturnType<typeof route<any, any>>> = {
   // Workers
   fcra: route({ admin: 'workers.fcra', body: z.object({ worker_id: zId, action: z.enum(['assess', 'pre_adverse', 'final_adverse', 'clear', 'cancel']), assessment: assessment.optional(), reason_code: reason, note }) },
     ({ ctx, body, ip }) => console_.fcraAction(ctx.userId, body.worker_id, body, ip)),
-  'gear-review': route({ admin: 'workers.gear', body: z.object({ worker_id: zId, item: z.enum(['cooler', 'insurance', 'license']), decision: z.enum(['approve', 'reject']), reason_code: reason.nullish(), note }) },
+  'gear-review': route({ admin: 'workers.gear', body: z.object({ worker_id: zId, item: z.enum(['cooler', 'insurance', 'license', 'identity', 'equipment']), decision: z.enum(['approve', 'reject']), reason_code: reason.nullish(), note }) },
     ({ ctx, body, ip }) => console_.reviewGear(ctx.userId, body.worker_id, body, ip)),
   'gear-bulk-approve': route({ admin: 'workers.gear', body: z.object({ min_confidence: z.number().min(0.9).max(1).default(0.9) }) },
     ({ ctx, body, ip }) => console_.bulkApproveCoolers(ctx.userId, ip, body.min_confidence)),
@@ -82,6 +85,15 @@ const actions: Record<string, ReturnType<typeof route<any, any>>> = {
     }),
   'selfie-review': route({ admin: 'workers.gear', body: z.object({ check_id: zId, approve: z.boolean(), note: z.string().max(300).nullish() }) },
     ({ ctx, body, ip }) => admin.reviewSelfieAudited(ctx.userId, body.check_id, body.approve, body.note ?? null, ip)),
+  // Legal documents and the background check policy (counsel-approved versions, enforcement switch)
+  'legal-publish': route({ admin: 'compliance.legal', body: z.object({ doc_key: z.string().regex(/^[a-z0-9_]{2,40}$/), version: z.string().trim().min(1).max(40),
+      title: z.string().trim().min(2).max(120), body_markdown: z.string().min(20).max(200_000), state_code: z.string().regex(/^[A-Z]{2}$/).nullish(),
+      applies_to: z.array(z.enum(['customer', 'farmer', 'gig_worker'])).min(1), enforced: z.boolean(), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => gates.publishLegalDocument(ctx.userId, body, ip)),
+  'legal-enforce': route({ admin: 'compliance.legal', body: z.object({ document_id: zId, enforced: z.boolean(), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => gates.setLegalDocumentEnforced(ctx.userId, body.document_id, body.enforced, body, ip)),
+  'background-policy': route({ admin: 'compliance.legal', body: z.object({ policy: z.enum(BACKGROUND_POLICIES), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => gates.setBackgroundPolicy(ctx.userId, body.policy, body, ip)),
   'run-compliance-watchdog': route({ admin: 'compliance.run_watchdog' }, async () => (await runComplianceWatchdog()) ?? { skipped: 'another run is in progress' }),
 
   // Dispatch

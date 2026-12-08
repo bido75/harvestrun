@@ -17,6 +17,7 @@ import { notify } from './notify';
 import { recomputeFarmOnboarding } from './onboarding';
 import { cancelOrder } from './orders';
 import * as safety from './safety';
+import { agreementsIn, evaluateIn, evaluateWorkerTierStatus, tierSummaryIn } from './worker-gates';
 
 const requireReason = (group: ReasonGroup, code: string | null | undefined) => {
   if (!code || !isReason(group, code)) throw invalid('Choose a reason code', { group });
@@ -281,7 +282,8 @@ export async function workerScreening(status?: string) {
     counts: await one(c, `select ${BG_STATUSES.map((s) => `count(*) filter (where bg_check_status = '${s}')::int as ${s}`).join(', ')} from worker_profiles`),
     workers: await many(c,
       `select w.user_id, u.full_name, u.email, w.vehicle_type, w.bg_check_status, w.checkr_report_id, w.checkr_result, w.checkr_adjudication,
-              w.background_updated_at, w.fcra_stage, w.fcra_pre_adverse_at, w.fcra_post_notice_at, w.fcra_adverse_at, w.is_online, w.strike_count
+              w.background_updated_at, w.fcra_stage, w.fcra_pre_adverse_at, w.fcra_post_notice_at, w.fcra_adverse_at, w.is_online, w.strike_count,
+              w.tier1_identity_verified, w.tier2_active_worker, w.tier3_trusted_worker
          from worker_profiles w join users u on u.id = w.user_id
         where ($1::text is null or w.bg_check_status = $1) order by w.background_updated_at desc nulls last, u.full_name limit 200`, [status ?? null]),
   }));
@@ -290,12 +292,16 @@ export async function workerScreening(status?: string) {
 export async function workerDetail(workerId: string) {
   const data = await asService(async (c) => {
     const worker = await one<Record<string, unknown> & { checkr_report_id: string | null }>(c,
-      `select w.*, u.full_name, u.email, u.phone, u.w9_status, u.is_suspended,
+      `select w.*, u.full_name, u.email, u.phone, u.w9_status, u.is_suspended, u.suspended_at, u.suspension_reason, u.state_code,
+              u.date_of_birth is not null as has_date_of_birth,
               (w.insurance_expires_at - current_date) as insurance_days_left, (w.license_expires_at - current_date) as license_days_left
          from worker_profiles w join users u on u.id = w.user_id where w.user_id = $1`, [workerId]);
     if (!worker) throw notFound('Worker');
     const history = await listAdminAudit(c, { target_type: 'worker', target_id: workerId, limit: 50 });
-    return { worker, history };
+    // 3-tier status and which agreement versions this worker accepted (with timestamps) for the review screen.
+    const tiers = await tierSummaryIn(c, workerId);
+    const agreements = await agreementsIn(c, workerId, 'gig_worker');
+    return { worker, history, tiers, agreements };
   });
   // Report summary straight from Checkr when it is configured (staging in development). Seeded ids are placeholders.
   let report: checkr.Report | null = null;
@@ -387,6 +393,8 @@ export async function gearQueue() {
             w.cooler_status, w.cooler_upload_id, w.cooler_verified_at,
             w.insurance_status, w.insurance_policy_number, w.insurance_expires_at, w.insurance_upload_id,
             w.license_status, w.license_expires_at, w.license_upload_id, w.driving_suspended_at, w.driving_suspended_reason,
+            w.identity_status, w.identity_upload_id, w.identity_doc_type, w.equipment_status, w.equipment_experience,
+            w.tier1_identity_verified, w.tier2_active_worker, w.tier3_trusted_worker,
             ai.verdict as ai_verdict, ai.source as ai_source, ai.confidence as ai_confidence, ai.detected_items as ai_tags, ai.warnings as ai_warnings, ai.approved as ai_approved
        from worker_profiles w join users u on u.id = w.user_id
        left join lateral (
@@ -397,7 +405,7 @@ export async function gearQueue() {
            from ai_decision_logs l
           where l.feature = 'equipment_inspection' and l.input_summary->>'upload_id' = w.cooler_upload_id::text
           order by l.created_at desc limit 1) ai on true
-      where w.cooler_status = 'pending' or w.insurance_status = 'pending' or w.license_status = 'pending'
+      where w.cooler_status = 'pending' or w.insurance_status = 'pending' or w.license_status = 'pending' or w.identity_status = 'pending' or w.equipment_status = 'pending'
       order by ai.confidence desc nulls last, u.full_name limit 200`));
 }
 
@@ -418,7 +426,7 @@ export async function submitDriverDocs(userId: string, d: { insurance_policy_num
   });
 }
 
-type GearItem = 'cooler' | 'insurance' | 'license';
+type GearItem = 'cooler' | 'insurance' | 'license' | 'identity' | 'equipment';
 
 async function refreshDrivingLock(c: Db, workerId: string, adminId: string | null, ip?: string) {
   const w = await one<{ insurance_expires_at: string | null; license_expires_at: string | null; insurance_status: string; license_status: string; driving_suspended_at: string | null }>(c,
@@ -437,30 +445,39 @@ async function refreshDrivingLock(c: Db, workerId: string, adminId: string | nul
 
 export async function reviewGear(adminId: string, workerId: string, p: { item: GearItem; decision: 'approve' | 'reject'; reason_code?: string | null; note?: string | null }, ip: string) {
   return asService(async (c) => {
-    const w = await one<{ cooler_status: string; insurance_status: string; license_status: string; insurance_expires_at: string | null; license_expires_at: string | null }>(c,
-      'select cooler_status, insurance_status, license_status, insurance_expires_at::text, license_expires_at::text from worker_profiles where user_id = $1 for update', [workerId]);
+    const w = await one<{ cooler_status: string; insurance_status: string; license_status: string; identity_status: string; equipment_status: string;
+      insurance_expires_at: string | null; license_expires_at: string | null; license_upload_id: string | null }>(c,
+      `select cooler_status, insurance_status, license_status, identity_status, equipment_status, insurance_expires_at::text, license_expires_at::text, license_upload_id
+         from worker_profiles where user_id = $1 for update`, [workerId]);
     if (!w) throw notFound('Worker');
     const col = `${p.item}_status` as const;
     if (w[col] !== 'pending') throw conflict('Nothing pending to review');
     const reason = p.decision === 'reject' ? requireReason('gear_reject', p.reason_code) : null;
     const approve = p.decision === 'approve';
-    if (approve && p.item !== 'cooler') {
+    if (approve && (p.item === 'insurance' || p.item === 'license')) {
       const exp = p.item === 'insurance' ? w.insurance_expires_at : w.license_expires_at;
       if (!exp || exp < new Date().toISOString().slice(0, 10)) throw invalid('The expiry date on file has passed; reject and ask for the current document');
     }
     if (p.item === 'cooler') {
       await c.query('update worker_profiles set cooler_status = $2, has_insulated_cooler = $3, cooler_verified_at = case when $3 then now() else null end where user_id = $1',
         [workerId, approve ? 'approved' : 'rejected', approve]);
+    } else if (p.item === 'equipment') {
+      await c.query('update worker_profiles set equipment_status = $2, equipment_operator_approved = $3 where user_id = $1', [workerId, approve ? 'approved' : 'rejected', approve]);
     } else {
       await c.query(`update worker_profiles set ${col} = $2 where user_id = $1`, [workerId, approve ? 'approved' : 'rejected']);
     }
+    // An approved driver's licence is also the Tier 1 government ID (it stays verified identity after the licence expires).
+    if (approve && p.item === 'license' && w.identity_status !== 'approved') {
+      await c.query("update worker_profiles set identity_status = 'approved', identity_doc_type = 'drivers_license', identity_upload_id = coalesce(identity_upload_id, license_upload_id) where user_id = $1", [workerId]);
+    }
     const instructions = reason ? [RETAKE_TEMPLATES[reason], p.note].filter(Boolean).join(' ') : null;
-    const label = { cooler: 'Cooler verification', insurance: 'Auto insurance', license: 'Driver\'s licence' }[p.item];
+    const label = { cooler: 'Cooler verification', insurance: 'Auto insurance', license: 'Driver\'s licence', identity: 'Government ID', equipment: 'Equipment operator' }[p.item];
     await notify(c, workerId, 'verification', `${label}: ${approve ? 'approved' : 'retake needed'}`, approve ? 'Thanks, this is verified.' : instructions ?? 'Upload a new photo.', {});
     await audit(c, adminId, `worker.${p.item}.${p.decision}`, 'user', workerId, { reason_code: reason }, ip);
     await adminAudit(c, { adminId, action: `worker.gear.${p.item}.${p.decision}`, targetType: 'worker', targetId: workerId, reasonCode: reason, note: instructions ?? p.note,
       prev: { [col]: w[col] }, next: { [col]: approve ? 'approved' : 'rejected' }, ip });
     if (approve) await refreshDrivingLock(c, workerId, adminId, ip);
+    await evaluateIn(c, workerId);
     return { [col]: approve ? 'approved' : 'rejected' };
   }, adminId);
 }
@@ -501,6 +518,7 @@ export async function reviewWorkerLegacy(adminId: string, workerId: string, fiel
     await notify(c, workerId, 'verification', `Farm Labor: ${decision}`, decision === 'approved' ? 'You are all set.' : 'Contact support for details.', {});
     await audit(c, adminId, `worker.labor.${decision}`, 'user', workerId, {}, ip);
     await adminAudit(c, { adminId, action: `worker.labor.${decision}`, targetType: 'worker', targetId: workerId, prev: { labor_status: w.labor_status }, next: { labor_status: decision }, ip });
+    await evaluateIn(c, workerId);
     return { ok: true };
   }, adminId);
 }
@@ -780,6 +798,7 @@ export async function recordStrike(adminId: string, workerId: string, p: { delta
   await safety.adjustStrikes(adminId, workerId, next, `${reason}${p.note ? `: ${p.note}` : ''}`, ip);
   await asService((c) => adminAudit(c, { adminId, action: p.delta > 0 ? 'worker.strike_added' : 'worker.strike_removed', targetType: 'worker', targetId: workerId, reasonCode: reason,
     note: p.note, prev: { strike_count: w.strike_count }, next: { strike_count: next, dispute_id: p.dispute_id ?? null }, ip }));
+  await evaluateWorkerTierStatus(workerId);
   return { strike_count: next };
 }
 
@@ -875,6 +894,7 @@ export async function setW9Verified(adminId: string, userId: string, verified: b
     const next = verified ? 'verified' : 'submitted';
     await c.query('update users set w9_status = $2 where id = $1', [userId, next]);
     await adminAudit(c, { adminId, action: 'finance.w9_status', targetType: 'user', targetId: userId, prev: { w9_status: u.w9_status }, next: { w9_status: next }, ip });
+    await evaluateIn(c, userId);
     return { w9_status: next };
   }, adminId);
 }
@@ -888,13 +908,16 @@ export async function setUserSuspended(adminId: string, userId: string, p: { sus
   return asService(async (c) => {
     const u = await one<{ is_suspended: boolean }>(c, 'select is_suspended from users where id = $1 for update', [userId]);
     if (!u) throw notFound('User');
-    await c.query('update users set is_suspended = $2 where id = $1', [userId, p.suspended]);
+    // suspended_at / suspension_reason feed the reinstatement queue; reinstating clears them.
+    await c.query(`update users set is_suspended = $2, suspended_at = case when $2 then coalesce(suspended_at, now()) else null end,
+                     suspension_reason = case when $2 then $3 else null end where id = $1`, [userId, p.suspended, [reason, p.note].filter(Boolean).join(': ')]);
     if (p.suspended) {
       await c.query('update sessions set revoked_at = now() where user_id = $1 and revoked_at is null', [userId]);
       await c.query('update worker_profiles set is_online = false where user_id = $1', [userId]);
     }
     await audit(c, adminId, p.suspended ? 'user.suspend' : 'user.unsuspend', 'user', userId, { reason_code: reason }, ip);
     await adminAudit(c, { adminId, action: p.suspended ? 'user.suspend' : 'user.reinstate', targetType: 'user', targetId: userId, reasonCode: reason, note: p.note, prev: { is_suspended: u.is_suspended }, next: { is_suspended: p.suspended }, ip });
+    await evaluateIn(c, userId);
     return { ok: true };
   }, adminId);
 }

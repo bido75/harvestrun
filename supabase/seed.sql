@@ -246,3 +246,25 @@ update worker_profiles set vin = '1FTEW1EP5JFA00006', vehicle_make = 'FORD', veh
  where user_id = 'a0000000-0000-4000-8000-000000000006' and vin is null;
 update users set w9_status = 'submitted', w9_legal_name = full_name, w9_tax_classification = 'individual', w9_tin_last4 = '0000', w9_signed_at = now()
  where id = 'a0000000-0000-4000-8000-000000000006' and w9_status = 'not_started';
+
+-- ---------------------------------------------------------------------------
+-- 0017: 3-tier verification. Seeded workers stand in for people who finished Tier 1 (phone, DOB, government
+-- ID, selfie) and Tier 2 (W-9, payouts, emergency contact, GPS, agreement, an approved work track).
+-- The Stripe payouts flag is a demo stand-in like the placeholder Checkr ids above.
+-- ---------------------------------------------------------------------------
+update farms set state_code = 'MD' where id in ('b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002') and state_code is null;
+update users set phone_verified_at = coalesce(phone_verified_at, now()), state_code = coalesce(state_code, 'MD'),
+       date_of_birth = coalesce(date_of_birth, case id when 'a0000000-0000-4000-8000-000000000004' then date '1991-03-14'
+                                                 when 'a0000000-0000-4000-8000-000000000005' then date '1996-08-02' else date '1988-11-21' end),
+       stripe_payouts_enabled = true
+ where id in ('a0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-000000000006') and date_of_birth is null;
+update worker_profiles set gps_permission_granted = true, gps_permission_at = coalesce(gps_permission_at, now()),
+       identity_status = 'approved', identity_doc_type = 'drivers_license',
+       emergency_contact_name = coalesce(emergency_contact_name, 'Demo Contact'), emergency_contact_phone = coalesce(emergency_contact_phone, '+15555550199')
+ where user_id in ('a0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-000000000006')
+   and not gps_permission_granted;
+-- Cached tier flags for the seeded workers (the server recomputes them on every read and claim).
+update worker_profiles set tier1_identity_verified = true, tier1_verified_at = coalesce(tier1_verified_at, now()),
+       tier2_active_worker = true, tier2_verified_at = coalesce(tier2_verified_at, now()), tier2_missing = '{}'
+ where user_id in ('a0000000-0000-4000-8000-000000000004', 'a0000000-0000-4000-8000-000000000005', 'a0000000-0000-4000-8000-000000000006')
+   and not tier2_active_worker;
