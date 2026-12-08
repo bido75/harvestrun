@@ -10,10 +10,10 @@ import { useSession, type Role } from '@/lib/session';
 import { useIsWide } from './ui';
 
 const ROLE_TABS: { role: Role; href: string; label: string; short: string; emoji: string }[] = [
-  { role: 'customer', href: '/customer', label: 'Customer', short: 'Shop', emoji: '🛒' },
-  { role: 'farmer', href: '/farmer', label: 'Farmer', short: 'Farm', emoji: '🚜' },
-  { role: 'gig_worker', href: '/worker', label: 'Gig Worker', short: 'Gigs', emoji: '🚚' },
-  { role: 'admin', href: '/admin', label: 'Admin', short: 'Admin', emoji: '🛡️' },
+  { role: 'customer', href: '/customer', label: '1. Customer App', short: 'Shop', emoji: '🛒' },
+  { role: 'farmer', href: '/farmer', label: '2. Farmer Portal', short: 'Farm', emoji: '🚜' },
+  { role: 'gig_worker', href: '/worker', label: '3. Gig Worker App', short: 'Gigs', emoji: '🚚' },
+  { role: 'admin', href: '/admin', label: '4. Admin Ops', short: 'Admin', emoji: '🛡️' },
 ];
 const PUBLIC = ['/sign-in'];
 
@@ -22,7 +22,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const insets = useSafeAreaInsets();
   const wide = useIsWide();
-  const { status, me, signOut } = useSession();
+  const { status, me, signOut, cart } = useSession();
+  const cartCount = Object.values(cart.lines).reduce((a, b) => a + b, 0);
   const live = useRealtimeConnected();
 
   useEffect(() => {
@@ -45,9 +46,16 @@ export function AppShell({ children }: { children: ReactNode }) {
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flex: wide ? 1 : undefined }}>
             <Pressable onPress={() => router.navigate('/')} accessibilityRole="link">
               <Text style={{ color: colors.white, fontSize: 20, fontWeight: '800' }}>🌱 HarvestRun</Text>
+              <Text style={{ color: '#A7C4B5', fontSize: 11, fontWeight: '600' }}>Farm-to-Table & Gig Labor</Text>
             </Pressable>
             {me ? (
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+                {path.startsWith('/customer') && cartCount ? (
+                  <Pressable onPress={() => router.navigate('/customer/checkout')} accessibilityRole="link" accessibilityLabel={`Cart, ${cartCount} items`}
+                    style={{ backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 3 }}>
+                    <Text style={{ color: colors.white, fontSize: 12, fontWeight: '800' }}>🧺 {cartCount}</Text>
+                  </Pressable>
+                ) : null}
                 <Text accessibilityLabel={live ? 'Live updates on' : 'Live updates reconnecting'} style={{ color: live ? '#9FE3B0' : '#F5C99B', fontSize: 12, fontWeight: '700' }}>
                   {live ? '● Live' : '○ Reconnecting'}
                 </Text>
@@ -61,7 +69,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             ) : null}
           </View>
           {tabs.length > 1 ? (
-            <View style={{ flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: radius.md, padding: 3, gap: 3, width: wide ? 120 * tabs.length : undefined }}>
+            <View style={{ flexDirection: 'row', backgroundColor: 'rgba(255,255,255,0.12)', borderRadius: radius.md, padding: 3, gap: 3, width: wide ? 150 * tabs.length : undefined }}>
               {tabs.map((r) => {
                 const on = path.startsWith(r.href);
                 return (

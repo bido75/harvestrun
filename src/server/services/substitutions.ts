@@ -37,10 +37,12 @@ export async function propose(userId: string, orderId: string, p: ProposeInput, 
       `select oi.*, i.name from order_items oi join inventory_items i on i.id = oi.item_id where oi.id = $1 and oi.order_id = $2 for update of oi`, [p.order_item_id, orderId]);
     if (!line) throw notFound('Order line');
     if (line.substitution_status !== 'none') throw conflict('This line already had a substitution');
+    if (await one(c, 'select 1 from livestock_animals where item_id = $1', [line.item_id])) throw invalid('A chosen animal cannot be substituted. Cancel the order instead so the hold is released.');
 
     let supplied = { id: line.item_id, name: line.name, unit_price_cents: line.unit_price_cents, is_variable_weight: line.is_variable_weight };
     if (p.kind === 'swap') {
       if (!p.substitute_item_id || p.substitute_item_id === line.item_id) throw invalid('Choose a different item to swap in');
+      if (await one(c, 'select 1 from livestock_animals where item_id = $1', [p.substitute_item_id])) throw invalid('A live animal cannot be swapped in; the customer picks their own animal');
       const s = await one<{ id: string; name: string; farm_id: string; unit_price_cents: number; is_variable_weight: boolean; is_available: boolean; archived_at: string | null; stock_quantity: number }>(c,
         'select * from inventory_items where id = $1', [p.substitute_item_id]);
       if (!s || s.farm_id !== o.farm_id || !s.is_available || s.archived_at) throw invalid('That item is not available from this farm');

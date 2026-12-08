@@ -1,4 +1,6 @@
 // Shapes returned by the API (kept separate from server code so the client bundle never imports it).
+import type { CutSheet } from '@/domain/livestock';
+import type { LivestockFulfillment } from '@/domain/pricing';
 import type { InventoryItem } from '@/domain/types';
 
 export interface Point { lat: number; lng: number }
@@ -12,7 +14,11 @@ export interface OrderItem { id: string; item_id: string; name: string; emoji: s
   is_variable_weight: boolean; estimated_weight_lbs: number | null; final_weight_lbs: number | null; final_line_total_cents: number;
   substitution_status: 'none' | 'proposed' | 'approved' | 'rejected_refunded'; substitution_kind: 'swap' | 'adjust' | 'remove' | null; substitution_note: string | null;
   substitute_name: string | null; substitute_emoji: string | null; proposed_quantity: number | null; proposed_weight_lbs: number | null; proposed_line_total_cents: number | null;
-  original_line_total_cents: number | null; substitution_expires_at: string | null }
+  original_line_total_cents: number | null; substitution_expires_at: string | null;
+  /** Live-animal lines. */
+  cut_sheet?: CutSheet | null; processing_fee_cents?: number; est_dressed_weight_lbs?: number | null; final_dressed_weight_lbs?: number | null; animal_price_cents?: number | null;
+  ear_tag?: string | null; species?: string | null; breed?: string | null; slaughter_path?: 'custom_exempt' | 'usda_plant' | null; live_weight_lbs?: number | null }
+export interface BillOfSale { buyer_name: string; buyer_address: string; farm_name: string; ear_tags: string[]; fulfillment: LivestockFulfillment; accepted_at: string; statement: string }
 export interface OrderEvent { id: number; type: string; actor_id: string | null; data: Record<string, unknown>; created_at: string }
 export interface Order {
   id: string; order_number?: number; customer_id: string; farm_id: string; driver_id: string | null; status: string; mode: 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver';
@@ -25,12 +31,14 @@ export interface Order {
   cancelled_at: string | null; cancel_reason: string | null; created_at: string; farm_name: string; farm_address: string; pickup_instructions: string | null;
   farm_location: Point; customer_name: string; driver_name: string | null; pickup_qr_token?: string;
   items?: OrderItem[]; events?: OrderEvent[]; payment?: { provider: string; status: string; amount_authorized_cents: number; amount_captured_cents: number; amount_refunded_cents: number } | null;
+  livestock_fulfillment?: LivestockFulfillment | null; requires_livestock_hauler?: boolean; bill_of_sale?: BillOfSale | null;
   my_reviews?: { target_type: string; rating: number }[]; viewer?: { is_customer: boolean; is_farmer: boolean; is_driver: boolean };
 }
 export interface Quote {
   subtotal_cents: number; variable_subtotal_cents: number; delivery_fee_cents: number; pick_fee_cents: number; service_fee_cents: number; tip_cents: number;
   total_cents: number; hold_buffer_cents: number; authorized_amount_cents: number; distance_miles: number; distance_source: 'mapbox' | 'estimate'; eta_minutes: number;
-  requires_cold_chain: boolean; delivery_address: string;
+  requires_cold_chain: boolean; delivery_address: string; tax_cents?: number;
+  livestock_fulfillment: LivestockFulfillment | null; requires_livestock_hauler: boolean; processing_fee_cents: number; haul_fee_cents: number;
 }
 export interface Address { id: string; label: string; address: string; gate_notes: string | null; is_default: boolean; location: Point }
 export interface Shift {
@@ -42,6 +50,6 @@ export interface Shift {
     approved_hours: number | null; approved_crates: number | null; approved_at: string | null; adjustment_note: string | null } | null;
 }
 export interface Wallet {
-  pending: number; settled: number; failed: number; payouts_ready: boolean; provider: string;
+  pending: number; settled: number; failed: number; payouts_ready: boolean; provider: string; by_kind?: { deliveries: number; shifts: number; tips: number };
   entries: { id: string; kind: string; amount_cents: number; status: string; last_error: string | null; created_at: string; settled_at: string | null; farm_name: string | null; shift_title: string | null; order_id: string | null }[];
 }
