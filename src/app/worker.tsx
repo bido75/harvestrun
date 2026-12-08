@@ -6,7 +6,7 @@ import { NotificationsCard } from '@/components/notifications';
 import { ZeroTouchPickup } from '@/components/pickup';
 import { ChatPanel } from '@/components/chat';
 import { TierBadges } from '@/components/compliance';
-import { RateCard, SelfieCheck, SosButton } from '@/components/safety';
+import { RateCard, ReportProblem, SelfieCheck, SosButton } from '@/components/safety';
 import { Badge, Button, Card, Columns, Empty, Field, Grid, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { WalletCard } from '@/components/wallet-card';
 import { colors } from '@/constants/theme';
@@ -142,6 +142,7 @@ function Gigs({ gear }: { gear: Gear }) {
         <View key={r.id} style={{ gap: 4 }}>
           <P small muted>Delivered order #{r.order_number} from {r.farm_name}</P>
           <RateCard orderId={r.id} targets={['customer', 'farm']} existing={r.my_reviews} />
+          <ReportProblem orderId={r.id} subjects={['customer', 'farmer']} />
         </View>
       ))}
       <H3>Available near you</H3>

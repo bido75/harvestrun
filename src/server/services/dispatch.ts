@@ -16,6 +16,7 @@ import { processPendingTransfers, writeOrderLedger } from './settlement';
 import { assertOwnUpload } from './uploads';
 import { advanceBatch } from './batches';
 import { releaseStaleDrivers } from './watchdog';
+import { recordReliabilityEvent } from './incidents';
 import { evaluateWorkerTierStatus } from './worker-gates';
 
 /** Hard cap on how far the gig board looks; the worker's own radius preference (5-50 mi) can only narrow it. */
@@ -114,6 +115,7 @@ export async function releaseClaim(userId: string, orderId: string, reason: stri
     if (o.status === 'in_transit') throw conflict('You already picked this order up');
     await c.query('update orders set driver_id = null, claim_expires_at = null, claim_acknowledged_at = null where id = $1', [orderId]);
     await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'driver_released', $2, $3)", [orderId, userId, JSON.stringify({ reason })]);
+    await recordReliabilityEvent(c, { workerId: userId, kind: 'cancellation', orderId, note: reason });
     await notify(c, o.customer_id, 'order_update', 'Finding a new driver', 'Your driver had to drop the gig; we are re-dispatching it.', { order_id: orderId });
   }, userId);
 }

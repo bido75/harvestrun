@@ -13,7 +13,8 @@ type Order = { id: string; order_number: number; status: string; mode: string; d
 type Shift = { id: string; title: string; status: string; start_time: string; end_time: string; worker_id: string | null; worker_name: string | null; farm_name: string; farm_location: Pt;
   clock_in_at: string | null; geofence_override_reason: string | null; sla: string[] };
 type Board = { orders: Order[]; shifts: Shift[]; drivers: { user_id: string; full_name: string; vehicle_type: string; has_insulated_cooler: boolean; location: Pt; location_updated_at: string; driving_suspended: boolean }[];
-  incidents: { id: string; kind: string; status: string; notes: string | null; created_at: string; reporter_name: string; reporter_phone: string | null; location: Pt | null; farm_address: string | null }[];
+  incidents: { id: string; kind: string; status: string; notes: string | null; created_at: string; reporter_name: string; reporter_phone: string | null; location: Pt | null; farm_address: string | null;
+    severity: 'P1' | 'P2' | 'P3' | 'P4'; response_due_at: string; litigation_hold: boolean; subject_user_id: string | null; subject_name: string | null; subject_suspended: boolean }[];
   summary: { express: number; batch: number; hybrid: number; shifts_live: number; warnings: number; sos_open: number } };
 
 const SLA_LABEL: Record<string, string> = { late_prep: 'Late prep', stalled_gps: 'Driver GPS stalled', unclaimed_urgent: 'Unclaimed, starts < 2 h' };
@@ -125,14 +126,44 @@ function ShiftCard({ s }: { s: Shift }) {
   );
 }
 
+const isPast = (iso: string) => Date.parse(iso) < Date.now();
+const SEVERITY_HINT: Record<string, string> = { P1: 'respond now', P2: 'within 1 hour', P3: 'within 4 hours', P4: 'within 24 hours' };
+
 function Incident({ i }: { i: Board['incidents'][number] }) {
-  const { run, busy, error } = useAdminAction();
+  const { run, busy, error, notice } = useAdminAction();
   const [note, setNote] = useState('');
+  const [reason, setReason] = useState<string | null>(null);
+  const [holdReason, setHoldReason] = useState<string | null>(null);
+  const [showEvidence, setShowEvidence] = useState(false);
+  const overdue = i.status === 'open' && isPast(i.response_due_at);
   return (
     <Card tone="warn">
-      <Row style={{ justifyContent: 'space-between' }}><H3>{i.kind.toUpperCase()} · {i.reporter_name}</H3><Badge tone={i.status === 'open' ? 'red' : 'amber'}>{i.status}</Badge></Row>
-      <P small muted>{ago(i.created_at)}{i.farm_address ? ` · near ${i.farm_address}` : ''}</P>
+      <Row style={{ justifyContent: 'space-between' }}>
+        <H3>{pretty(i.kind)} · {i.reporter_name}</H3>
+        <Row gap={6}>
+          <Badge tone={i.severity === 'P1' || i.severity === 'P2' ? 'red' : 'amber'}>{i.severity}</Badge>
+          <Badge tone={i.status === 'open' ? 'red' : 'amber'}>{i.status}</Badge>
+        </Row>
+      </Row>
+      <P small muted>{ago(i.created_at)} · {overdue ? `overdue (${SEVERITY_HINT[i.severity]})` : `respond ${SEVERITY_HINT[i.severity]}`}{i.farm_address ? ` · near ${i.farm_address}` : ''}</P>
+      {i.subject_name ? <P small>About: <P small style={{ fontWeight: '700' }}>{i.subject_name}</P>{i.subject_suspended ? ' · account paused pending this review' : ''}</P> : null}
       {i.notes ? <P>{i.notes}</P> : null}
+      <Row wrap gap={6}>
+        {i.litigation_hold ? <Badge tone="gray">🔒 Legal hold: records kept</Badge> : <Badge tone="gray">No legal hold</Badge>}
+        <Button small variant="ghost" title={showEvidence ? 'Hide evidence' : 'Evidence'} onPress={() => setShowEvidence(!showEvidence)} />
+      </Row>
+      {showEvidence ? <Evidence incidentId={i.id} /> : null}
+      <ReasonPicker group="incident_severity" value={reason} onChange={setReason} label="Re-grade severity (reason)" />
+      <Row wrap>{(['P1', 'P2', 'P3', 'P4'] as const).map((s) => (
+        <Chip key={s} label={s} on={i.severity === s} onPress={() => reason && s !== i.severity && run(`sev-${s}`, () => api.post('/api/admin/incident-severity', { incident_id: i.id, severity: s, reason_code: reason }), `Now ${s}`)} />
+      ))}</Row>
+      <ReasonPicker group="litigation_hold" value={holdReason} onChange={setHoldReason} label="Legal hold (reason)" />
+      <Button small variant="secondary" title={i.litigation_hold ? 'Release legal hold' : 'Place legal hold'} disabled={!holdReason} busy={busy === 'hold'}
+        onPress={() => run('hold', () => api.post('/api/admin/incident-hold', { incident_id: i.id, hold: !i.litigation_hold, reason_code: holdReason }), i.litigation_hold ? 'Hold released' : 'Hold placed')} />
+      {i.subject_suspended && i.subject_user_id ? (
+        <Button small variant="secondary" title="Reinstate the reported account" busy={busy === 'reinstate'}
+          onPress={() => run('reinstate', () => api.post('/api/admin/suspend', { user_id: i.subject_user_id, suspended: false, note: `Reviewed incident ${i.id}` }), 'Account reinstated')} />
+      ) : null}
       <Row wrap>
         {i.location ? <Button small variant="secondary" title="📍 Location" onPress={() => Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${i.location!.lat},${i.location!.lng}`)} /> : null}
         {i.reporter_phone ? <Button small variant="secondary" title="📞 Call" onPress={() => Linking.openURL(`tel:${i.reporter_phone}`)} /> : null}
@@ -140,7 +171,23 @@ function Incident({ i }: { i: Board['incidents'][number] }) {
       </Row>
       <Field label="Resolution note" value={note} onChangeText={setNote} />
       <Button small variant="secondary" title="Resolve" disabled={note.length < 3} busy={busy === 'res'} onPress={() => run('res', () => api.post('/api/admin/incident', { incident_id: i.id, action: 'resolve', note }))} />
-      <Feedback error={error} />
+      <Feedback error={error} notice={notice} />
     </Card>
+  );
+}
+
+/** Snapshotted records with their SHA-256, newest capture last; "Snapshot again" appends a new set. */
+function Evidence({ incidentId }: { incidentId: string }) {
+  const { data, refresh } = useApi<{ evidence: { id: string; part: string; sha256: string; captured_at: string; payload: unknown }[] }>(`/api/admin/incident-detail?id=${incidentId}`, 0);
+  const { run, busy } = useAdminAction();
+  if (!data) return <Loading />;
+  return (
+    <View style={{ gap: 4 }}>
+      {data.evidence.map((e) => {
+        const size = JSON.stringify(e.payload ?? null).length;
+        return <P key={e.id} small muted>{pretty(e.part)} · {ago(e.captured_at)} · {size > 4 ? `${(size / 1024).toFixed(1)} KB` : 'empty'} · sha256 {e.sha256.slice(0, 12)}…</P>;
+      })}
+      <Button small variant="ghost" title="Snapshot again" busy={busy === 'snap'} onPress={() => run('snap', async () => { await api.post('/api/admin/incident-snapshot', { incident_id: incidentId }); await refresh(); }, 'Snapshot saved')} />
+    </View>
   );
 }
