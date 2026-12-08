@@ -12,6 +12,7 @@ import { sendEmail } from '../providers/messaging';
 import { adminAudit } from './admin-audit';
 import { unpublishForCapabilities } from './admin-console';
 import { notify } from './notify';
+import { evaluateAllPerformance } from './incidents';
 import { evaluateAllWorkers } from './worker-gates';
 import { recomputeFarmOnboarding } from './onboarding';
 
@@ -152,6 +153,8 @@ export async function runComplianceWatchdog(today = new Date()) {
       ['farms', () => revokeExpiredFarmCapabilities(today)],
       ['workers', () => revokeExpiredWorkerCapabilities()],
       // After the lockouts above: refresh every worker's Tier 1-3 flags (expiries, strikes and earnings move them).
+      // 90-day metrics and performance review flags first: a flag costs Trusted Worker in the tier pass.
+      ['performance', () => evaluateAllPerformance()],
       ['tiers', () => evaluateAllWorkers()],
     ];
     for (const [name, fn] of steps) {

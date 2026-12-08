@@ -74,6 +74,7 @@ function FcraPanel({ workerId }: { workerId: string }) {
         <P small>FCRA stage: <P small style={{ fontWeight: '700' }}>{pretty(stage)}</P>{w.fcra_post_notice_at ? ` · post-adverse notice scheduled ${new Date(w.fcra_post_notice_at).toLocaleDateString()}` : ''}</P>
         <Feedback error={error} notice={notice} />
       </Card>
+      <PerformanceCard workerId={workerId} w={w} />
       {canAdjudicate && !['adverse_sent', 'cleared'].includes(stage) ? (
         <Card>
           <H3>Individualized assessment</H3>
@@ -214,7 +215,7 @@ const POLICY_LABEL: Record<Policy, string> = { all_paid_gigs: 'All paid gigs', h
 
 /** Background check policy and which agreement versions block work. Changes need a reason code and step-up. */
 function Legal() {
-  const { data } = useApi<{ documents: LegalDoc[]; background_check_policy: Policy }>('/api/admin/legal');
+  const { data } = useApi<{ documents: LegalDoc[]; background_check_policy: Policy; auto_suspend_severe_reports: boolean }>('/api/admin/legal');
   const { run, busy, error, notice } = useAdminAction();
   const [reason, setReason] = useState<string | null>(null);
   if (!data) return <Loading />;
@@ -229,6 +230,13 @@ function Legal() {
         <Segmented value={data.background_check_policy} onChange={(policy) => reason && run('policy', () => api.post('/api/admin/background-policy', { policy, reason_code: reason }), 'Policy updated')}
           options={(Object.keys(POLICY_LABEL) as Policy[]).map((p) => ({ value: p, label: POLICY_LABEL[p] }))} />
         {!reason ? <P small muted>Pick a reason code above to change it.</P> : null}
+      </Card>
+      <Card>
+        <H3>Severe reports</H3>
+        <P small muted>When on, a report of identity fraud, theft, threats, tampering or a severe safety/equipment violation pauses the reported account at once, pending a P1/P2 review. Reinstate from the incident card.</P>
+        <Segmented value={data.auto_suspend_severe_reports ? 'on' : 'off'}
+          onChange={(v) => reason && run('auto', () => api.post('/api/admin/auto-suspend-policy', { on: v === 'on', reason_code: reason }), 'Policy updated')}
+          options={[{ value: 'on', label: 'Pause at once' }, { value: 'off', label: 'Review first' }]} />
       </Card>
       <Card>
         <H3>Agreements</H3>
@@ -248,5 +256,34 @@ function Legal() {
         ))}
       </Card>
     </View>
+  );
+}
+
+const pct = (v: unknown) => (v == null ? '–' : `${Math.round(Number(v) * 100)}%`);
+
+/** 90-day reliability and ratings from the nightly performance watchdog, and the review flag if one is open. */
+function PerformanceCard({ workerId, w }: { workerId: string; w: Record<string, any> }) {
+  const { run, busy, error, notice } = useAdminAction();
+  const [reason, setReason] = useState<string | null>(null);
+  return (
+    <Card tone={w.review_flagged_at ? 'warn' : undefined}>
+      <Row style={{ justifyContent: 'space-between' }} wrap>
+        <H3>Performance (last 90 days)</H3>
+        {w.review_flagged_at ? <Badge tone="red">Under review</Badge> : <Badge>No review flag</Badge>}
+      </Row>
+      <P small>Completion {pct(w.completion_rate)} · on time {pct(w.on_time_arrival_rate)} · cancellations {pct(w.cancellation_rate)} · no-shows {w.no_show_count_90d ?? 0}</P>
+      <P small>Customer rating {w.customer_rating_avg ?? '–'} · farmer rating {w.farmer_rating_avg ?? '–'} · strikes {w.strike_count}</P>
+      {w.metrics_evaluated_at ? <P small muted>Updated {ago(w.metrics_evaluated_at)}</P> : <P small muted>Not measured yet (runs nightly)</P>}
+      {w.review_flagged_at ? (
+        <>
+          <P small>Flagged {ago(w.review_flagged_at)} ({pretty(w.review_flag_source ?? 'admin')}): {w.review_flag_reason}</P>
+          <P small muted>A review flag pauses Trusted Worker status only. Standard gigs stay open unless the account is suspended.</P>
+          <ReasonPicker group="review_flag" value={reason} onChange={setReason} />
+          <Button small title="Close the review" disabled={!reason} busy={busy === 'clear'}
+            onPress={() => run('clear', () => api.post('/api/admin/review-flag-clear', { worker_id: workerId, reason_code: reason }), 'Review closed')} />
+        </>
+      ) : null}
+      <Feedback error={error} notice={notice} />
+    </Card>
   );
 }

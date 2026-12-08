@@ -1,12 +1,13 @@
 // Trust & safety UI: the SOS button, the selfie re-check, and two-way ratings with tags.
 import { useState } from 'react';
 import { Alert, Linking, Platform, Text, View } from 'react-native';
+import { REPORTABLE_KINDS } from '@/domain/incidents';
 import { RATING_TAGS, tagLabel, type RatingTarget } from '@/domain/ratings';
 import { api, ApiError } from '@/lib/api';
 import { currentFix, takeSelfie } from '@/lib/device';
 import { useAction } from '@/lib/hooks';
 import { useApi } from '@/lib/use-api';
-import { Badge, Button, Card, Chip, H3, Notice, P, Row } from './ui';
+import { Badge, Button, Card, Chip, Field, H3, Notice, P, Row } from './ui';
 
 const confirm = (title: string, body: string) => new Promise<boolean>((resolve) => {
   if (Platform.OS === 'web') { resolve(globalThis.confirm?.(`${title}\n\n${body}`) ?? true); return; }
@@ -103,6 +104,45 @@ export function RateCard({ orderId, targets, existing = [] }: { orderId: string;
           ) : null}
         </View>
       ))}
+      {error ? <Notice>{error}</Notice> : null}
+    </Card>
+  );
+}
+
+const REPORT_KIND_LABEL: Record<(typeof REPORTABLE_KINDS)[number], string> = {
+  theft: 'Theft or missing items', delivery_tampering: 'Tampered package', threat_violence: 'Threats or violence', harassment: 'Harassment',
+  identity_fraud: 'Not the person on the profile', fraud: 'Fraud or scam', safety_violation: 'Unsafe conduct', equipment_violation: 'Unsafe equipment use',
+  property_damage: 'Property damage', other: 'Something else',
+};
+type ReportSubject = 'driver' | 'customer' | 'farmer' | 'worker';
+const SUBJECT_LABEL: Record<ReportSubject, string> = { driver: 'Driver', customer: 'Customer', farmer: 'Farm', worker: 'Worker' };
+
+/**
+ * Report someone from a finished or active order/shift. Not for emergencies (that is the SOS button).
+ * The safety team responds within the P1-P4 window and evidence is preserved automatically.
+ */
+export function ReportProblem({ orderId, shiftId, subjects }: { orderId?: string; shiftId?: string; subjects: ReportSubject[] }) {
+  const [open, setOpen] = useState(false);
+  const [subject, setSubject] = useState<ReportSubject>(subjects[0]);
+  const [kind, setKind] = useState<(typeof REPORTABLE_KINDS)[number] | null>(null);
+  const [notes, setNotes] = useState('');
+  const [sent, setSent] = useState(false);
+  const { run, busy, error } = useAction();
+  if (!subjects.length) return null;
+  if (sent) return <Notice tone="green">Report sent. The safety team will follow up, and the records from this gig are kept safe.</Notice>;
+  if (!open) return <Button small variant="ghost" title="Report a safety or trust problem" onPress={() => setOpen(true)} />;
+  return (
+    <Card>
+      <H3>Report a problem</H3>
+      <P small muted>For emergencies, call 911 or use the SOS button. Reports are confidential; the person reported does not see who sent it.</P>
+      {subjects.length > 1 ? <Row wrap>{subjects.map((s) => <Chip key={s} label={SUBJECT_LABEL[s]} on={subject === s} onPress={() => setSubject(s)} />)}</Row> : null}
+      <Row wrap>{REPORTABLE_KINDS.map((k) => <Chip key={k} label={REPORT_KIND_LABEL[k]} on={kind === k} onPress={() => setKind(k)} />)}</Row>
+      <Field label="What happened?" value={notes} onChangeText={setNotes} multiline />
+      <Button title="Send report" disabled={!kind || notes.trim().length < 10} busy={busy === 'report'}
+        onPress={() => run('report', async () => {
+          await api.post('/api/v1/safety/report', { kind, subject, notes, ...(orderId ? { order_id: orderId } : { shift_id: shiftId }) });
+          setSent(true);
+        })} />
       {error ? <Notice>{error}</Notice> : null}
     </Card>
   );

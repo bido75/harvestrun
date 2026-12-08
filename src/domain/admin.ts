@@ -84,6 +84,9 @@ export const REASON_CODES = {
   commission: ['launch_promo', 'volume_tier', 'partnership', 'correction'],
   user_suspend: ['fraud', 'safety', 'policy_violation', 'reinstated'],
   legal_policy: ['counsel_approved', 'policy_change', 'regulatory_change', 'correction'],
+  incident_severity: ['initial_triage', 'escalated', 'de_escalated', 'duplicate', 'correction'],
+  litigation_hold: ['legal_request', 'insurance_claim', 'police_report', 'investigation', 'released_by_counsel', 'no_claim_expected'],
+  review_flag: ['reviewed_ok', 'coaching_done', 'rating_dispute_upheld', 'manual_flag'],
 } as const;
 export type ReasonGroup = keyof typeof REASON_CODES;
 export const isReason = (group: ReasonGroup, code: string) => (REASON_CODES[group] as readonly string[]).includes(code);

@@ -8,6 +8,7 @@ import { audit, log } from '../http';
 import { sendSms } from '../providers/messaging';
 import { notify, notifyMany } from './notify';
 import { assertOwnUpload } from './uploads';
+import { afterIncidentCreated } from './incidents';
 import { evaluateIn } from './worker-gates';
 
 // ---------------------------------------------------------------------------
@@ -105,6 +106,7 @@ export async function sos(userId: string, p: SosInput, ip: string) {
          from users u left join worker_profiles w on w.user_id = u.id where u.id = $1`, [userId]);
     const admins = await many<{ user_id: string }>(c, "select user_id from user_roles where role = 'admin'");
     await notifyMany(c, admins.map((a) => a.user_id), 'safety_sos', 'SOS from the field', `${u?.full_name ?? 'A user'} needs help${farmAddress ? ` near ${farmAddress}` : ''}.`, { incident_id: row!.id });
+    await afterIncidentCreated(c, row!.id, userId);
     await audit(c, userId, 'safety.sos', 'safety_incident', row!.id, { kind: p.kind ?? 'sos' }, ip);
     return { id: row!.id, loc, farmAddress, user: u };
   }, userId);

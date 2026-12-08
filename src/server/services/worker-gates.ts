@@ -40,7 +40,7 @@ export async function loadSnapshot(c: Db, workerId: string): Promise<{ snapshot:
             w.license_status = 'approved' and coalesce(w.license_expires_at, current_date) >= current_date as license_ok,
             w.insurance_status = 'approved' and coalesce(w.insurance_expires_at, current_date) >= current_date as insurance_ok,
             w.vehicle_verified, w.driving_suspended_at is not null as driving_suspended, w.farm_labor_approved, w.equipment_operator_approved,
-            w.completed_gigs, w.strike_count, false as review_flagged, w.background_status, w.tier_grace_until::text as legacy_grace_until,
+            w.completed_gigs, w.strike_count, w.review_flagged_at is not null as review_flagged, w.background_status, w.tier_grace_until::text as legacy_grace_until,
             coalesce((select sum(p.amount_cents) from payout_ledger p
                        where p.user_id = w.user_id and p.kind in ('delivery_fee', 'tip', 'farm_wage', 'reversal') and p.status <> 'failed'), 0)::bigint as lifetime_earnings_cents,
             w.lifetime_earnings_cents as stored_earnings, w.tier1_identity_verified, w.tier2_active_worker, w.tier3_trusted_worker, w.tier2_missing
