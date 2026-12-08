@@ -1,6 +1,6 @@
-// Cold-chain & label inspection of the pickup photo. The model only reports what it sees; this
-// module turns that into a verdict. It never overrides the hard rules (≤ 40°F reading, photo
-// required) which stay in guardrails.ts and the pickup service.
+// Onboarding cooler pre-screen verdicts. (The pickup photo is cross-checked against the sealed
+// manifest in domain/pickup.ts.) The model only reports what it sees; this module turns that into
+// a verdict and never overrides the hard rules in guardrails.ts.
 import { z } from 'zod';
 
 export const inspectionSchema = z.object({
@@ -21,20 +21,6 @@ export function verdictFor(r: Inspection | null): Verdict {
   if (!r.approved && r.confidence >= BLOCK_CONFIDENCE) return 'blocked';
   if (r.approved && r.confidence >= APPROVE_CONFIDENCE && !r.warnings.length) return 'approved';
   return 'needs_review';
-}
-
-export function inspectionPrompt(o: { requires_cold_chain: boolean; has_meat: boolean; items: string[] }) {
-  const checks = [
-    o.requires_cold_chain ? '1. Is the food inside an insulated cooler or thermal bag (ice packs visible is a plus)?' : '1. Is the food in a clean bag, box or crate?',
-    '2. Is the packaging sealed, with no visible leaks, tears or crushing?',
-    o.has_meat ? '3. Is a processor / USDA inspection label visible and readable on the meat packages?' : '3. (No meat in this order; skip label checks.)',
-  ];
-  return [
-    `You inspect a gig driver's pickup photo for a farm delivery. Ordered items: ${o.items.join(', ') || 'unknown'}.`,
-    'Check:', ...checks,
-    'Reply with JSON only: {"approved": boolean, "confidence": number 0-1, "detected_items": string[], "warnings": string[]}.',
-    'Set approved=false if any applicable check clearly fails. If the photo is unclear, set approved=false with low confidence and say why in warnings.',
-  ].join('\n');
 }
 
 /** Onboarding gear check: the insulated cooler / ice packs that unlock cold-chain gigs. An admin still approves. */

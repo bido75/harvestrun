@@ -1,22 +1,24 @@
 // Gig worker side of deliveries: capability-gated feed, leased atomic claims, trip, GPS pings,
 // QR + cold-chain pickup, photo drop-off, then settlement.
-import { timingSafeEqual } from 'node:crypto';
 import { checkColdChainTemp } from '@/domain/guardrails';
 import { orderSplit } from '@/domain/pricing';
+import { applicableChecks, type ManualChecks, type PickupManifest } from '@/domain/pickup';
 import { asService, geoJson, many, one, point } from '../db';
 import { conflict, forbidden, invalid, notFound } from '../errors';
 import { env } from '../env';
 import { audit, log } from '../http';
 import { route } from '../providers/maps';
-import { pickupInspectionBlock } from './ai';
+import { pickupCrossCheckGate } from './ai';
 import { notify } from './notify';
-import { getOrder } from './orders';
+import { buildManifest, getOrder } from './orders';
+import { manifestHash, readPickupToken, sameToken } from '../pickup-qr';
 import { processPendingTransfers, writeOrderLedger } from './settlement';
 import { assertOwnUpload } from './uploads';
 import { advanceBatch } from './batches';
 import { releaseStaleDrivers } from './watchdog';
 
-const FEED_RADIUS_M = 25 * 1609.344;
+/** Hard cap on how far the gig board looks; the worker's own radius preference (5-50 mi) can only narrow it. */
+const FEED_RADIUS_M = 50 * 1609.344;
 
 export async function feed(userId: string, here?: { lat: number; lng: number }) {
   // Same rule the watchdog runs every minute; running it on read keeps the board honest between runs.
@@ -26,7 +28,12 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
     const me = await one<{ is_online: boolean; loc: { lat: number; lng: number } | null }>(c,
       `select is_online, case when current_location is null then null else ${geoJson('current_location')} end as loc from worker_profiles where user_id = $1`, [userId]);
     const origin = here ?? me?.loc ?? null;
-    const rows = await many<Record<string, unknown> & { delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; subtotal_cents: number; service_fee_cents: number; payout_commission_rate: number }>(c,
+    // Profile preferences: how far the worker will drive, and whether they want delivery gigs at all.
+    const pref = await one<{ max_dispatch_radius_miles: number; preferred_gig_types: string }>(c,
+      'select max_dispatch_radius_miles, preferred_gig_types from user_preferences where user_id = $1', [userId]);
+    const radiusM = Math.min(FEED_RADIUS_M, (pref?.max_dispatch_radius_miles ?? 25) * 1609.344);
+    const wantsDeliveries = pref?.preferred_gig_types !== 'farm_shifts';
+    const rows = !wantsDeliveries ? [] : await many<Record<string, unknown> & { delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; subtotal_cents: number; service_fee_cents: number; payout_commission_rate: number }>(c,
       `select o.id, o.status, o.mode, o.requires_cold_chain, o.total_estimated_weight_lbs, o.distance_miles, o.delivery_fee_cents, o.pick_fee_cents, o.tip_cents,
               o.subtotal_cents, o.service_fee_cents, f.payout_commission_rate, o.scheduled_window_start, o.scheduled_window_end, o.ready_at,
               split_part(o.delivery_address, ',', 2) as delivery_area, f.name as farm_name, f.address as farm_address, ${geoJson('f.location')} as farm_location,
@@ -40,7 +47,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
         where o.driver_id is null and o.batch_route_id is null and o.status in ('pending', 'preparing', 'ready_for_pickup')
           and ($2::float8 is null or st_dwithin(f.location, st_makepoint($3, $2)::geography, $4))
         order by (o.status = 'ready_for_pickup') desc, miles_to_farm nulls last, o.created_at`,
-      [userId, origin?.lat ?? null, origin?.lng ?? null, FEED_RADIUS_M]);
+      [userId, origin?.lat ?? null, origin?.lng ?? null, radiusM]);
     const mine = await many(c,
       `select o.id, o.status, o.mode, o.requires_cold_chain, o.claim_expires_at, o.claim_acknowledged_at, f.name as farm_name, o.delivery_address
          from orders o join farms f on f.id = o.farm_id where o.driver_id = $1 and o.status in ('pending', 'preparing', 'substitution_pending', 'ready_for_pickup', 'in_transit') order by o.created_at`, [userId]);
@@ -54,6 +61,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
         order by o.delivered_at desc limit 5`, [userId]);
     return {
       origin, online: !!me?.is_online, active: mine, recent,
+      radius_miles: Math.round(radiusM / 1609.344), deliveries_hidden: !wantsDeliveries,
       available: rows.map((r) => ({ ...r, payout_cents: orderSplit({ ...r, commission_rate: r.payout_commission_rate }).worker_payout_cents })),
     };
   });
@@ -78,7 +86,7 @@ export async function claim(userId: string, orderId: string, ip: string) {
 
 async function lockDriverOrder(c: import('../db').Db, userId: string, orderId: string) {
   const o = await one<{ id: string; status: string; driver_id: string | null; customer_id: string; owner_id: string; farm_name: string; requires_cold_chain: boolean;
-    pickup_qr_token: string | null; delivery: { lat: number; lng: number }; farm: { lat: number; lng: number }; claim_acknowledged_at: string | null; batch_route_id: string | null }>(c,
+    pickup_qr_token: string | null; pickup_manifest: PickupManifest | null; package_count: number | null; farmer_verified_temp_f: number | null; delivery: { lat: number; lng: number }; farm: { lat: number; lng: number }; claim_acknowledged_at: string | null; batch_route_id: string | null }>(c,
     `select o.*, f.owner_id, f.name as farm_name, ${geoJson('o.delivery_location')} as delivery, ${geoJson('f.location')} as farm
        from orders o join farms f on f.id = o.farm_id where o.id = $1 for update of o`, [orderId]);
   if (!o) throw notFound('Order');
@@ -163,39 +171,77 @@ export async function ping(userId: string, p: Telemetry) {
   return { eta_minutes: eta, acknowledged, eta_refreshed: true };
 }
 
-function sameToken(a: string, b: string) {
-  const x = Buffer.from(a), y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
+/** The order's sealed manifest; orders made ready before manifests existed get one rebuilt (temperature unknown). */
+async function manifestFor(c: import('../db').Db, o: { id: string; pickup_manifest: PickupManifest | null; package_count: number | null; farmer_verified_temp_f: number | null }) {
+  if (o.pickup_manifest) return o.pickup_manifest;
+  const lines = await one<{ n: number }>(c, 'select coalesce(sum(quantity), 0)::int as n from order_items where order_id = $1', [o.id]);
+  return buildManifest(c, o.id, { package_count: o.package_count ?? Math.max(1, lines?.n ?? 1), farmer_verified_temp_f: o.farmer_verified_temp_f == null ? null : Number(o.farmer_verified_temp_f) });
 }
 
-/** Pickup at the farm: scan the farm's QR, and for cold-chain orders log ≤40°F plus a cooler photo. */
-export async function pickup(userId: string, orderId: string, p: { qr_token: string; temperature_f?: number; cooler_photo_upload_id?: string }, ip: string) {
-  await asService(async (c) => {
+/**
+ * POST /api/v1/orders/scan-qr: the courier scans the farm's QR and gets the sealed manifest back,
+ * read-only. Nothing is typed. The token must be the one stored on an order assigned to this courier.
+ */
+export async function scanPickupQr(userId: string, token: string, orderId?: string) {
+  const signed = readPickupToken(token);
+  const id = signed?.order_id ?? orderId;
+  if (!id) throw invalid('That QR code is not a HarvestRun pickup code');
+  return asService(async (c) => {
+    const o = await one<{ id: string; status: string; driver_id: string | null; pickup_qr_token: string | null; pickup_manifest: PickupManifest | null; package_count: number | null; farmer_verified_temp_f: number | null }>(c,
+      'select id, status, driver_id, pickup_qr_token, pickup_manifest, package_count, farmer_verified_temp_f from orders where id = $1 for update', [id]);
+    if (!o || o.driver_id !== userId) throw invalid('That QR code is not for a gig assigned to you');
+    if (!o.pickup_qr_token || !sameToken(o.pickup_qr_token, token)) throw invalid('That QR code is not for this order');
+    if (o.status !== 'ready_for_pickup') throw conflict(o.status === 'in_transit' ? 'This order is already picked up' : 'The farm has not marked this order ready yet');
+    const manifest = await manifestFor(c, o);
+    if (signed && signed.manifest_hash !== manifestHash(manifest)) throw conflict('The order changed after this QR was printed. Ask the farm to show the current QR.');
+    await c.query('update orders set pickup_qr_scanned_at = coalesce(pickup_qr_scanned_at, now()) where id = $1', [id]);
+    await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'pickup_qr_scanned', $2, $3)", [id, userId, JSON.stringify({ signed: !!signed })]);
+    return { order_id: id, manifest, checks: applicableChecks(manifest) };
+  }, userId);
+}
+
+/**
+ * Zero-touch pickup at the farm. The courier scans the QR, takes one photo of the sealed packages in
+ * the cooler (or the animal in the trailer), and either Gemma matched that photo to the manifest or
+ * the courier ticked every manual cross-check. Temperatures and weights come from the farm's record.
+ */
+export async function pickup(userId: string, orderId: string, p: { qr_token: string; cooler_photo_upload_id?: string; manual_checks?: ManualChecks; temperature_f?: number }, ip: string) {
+  const r = await asService(async (c) => {
     const o = await lockDriverOrder(c, userId, orderId);
     if (o.status !== 'ready_for_pickup') throw conflict('The farm has not marked this order ready yet');
-    if (!o.pickup_qr_token || !sameToken(o.pickup_qr_token, p.qr_token.trim())) throw invalid('That QR code is not for this order');
-    if (o.requires_cold_chain) {
-      const err = checkColdChainTemp(p.temperature_f);
+    if (!o.pickup_qr_token || !sameToken(o.pickup_qr_token, p.qr_token)) throw invalid('That QR code is not for this order');
+    const manifest = await manifestFor(c, o);
+    if (manifest.requires_cold_chain) {
+      // The farm's sealed holding temperature; a driver reading is used only for orders finalized before the farm logged one.
+      const temp = manifest.farmer_verified_temp_f ?? p.temperature_f;
+      const err = checkColdChainTemp(temp);
       if (err) {
-        await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'cold_chain_rejected', $2, $3)", [orderId, userId, JSON.stringify({ temperature_f: p.temperature_f ?? null })]);
-        await notify(c, o.owner_id, 'cold_chain_alert', 'Cold-chain check failed', `Cooler read ${p.temperature_f ?? 'no reading'}°F at pickup`, { order_id: orderId });
-        throw invalid(err);
+        await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'cold_chain_rejected', $2, $3)", [orderId, userId, JSON.stringify({ temperature_f: temp ?? null })]);
+        await notify(c, o.owner_id, 'cold_chain_alert', 'Cold-chain check failed', temp == null ? 'No holding temperature was logged for this order' : `Holding temperature ${temp}°F at pickup`, { order_id: orderId });
+        return { marker: 'reject' as const, message: temp == null ? 'The farm has not logged a holding temperature for this order. Ask them to check the cooler.' : err };
       }
-      if (!p.cooler_photo_upload_id) throw invalid('Take a photo of the product in your cooler');
-      await assertOwnUpload(c, userId, p.cooler_photo_upload_id, ['cooler_pickup']);
     }
-    // Advisory AI photo check: only a confident, un-overridden rejection of this exact photo blocks.
-    const aiBlock = await pickupInspectionBlock(c, orderId, p.cooler_photo_upload_id);
-    if (aiBlock) throw invalid(aiBlock);
+    if (!p.cooler_photo_upload_id) throw invalid(manifest.live_animal ? 'Take one photo of the animal secured in your trailer' : 'Take one photo of the sealed packages in your cooler');
+    await assertOwnUpload(c, userId, p.cooler_photo_upload_id, ['cooler_pickup']);
+    const gate = await pickupCrossCheckGate(c, orderId, p.cooler_photo_upload_id, manifest, p.manual_checks);
+    if (!gate.ok) throw invalid(gate.message, { discrepancies: gate.discrepancies });
+    const temp = manifest.farmer_verified_temp_f ?? p.temperature_f ?? null;
     await c.query(`update orders set status = 'in_transit', picked_up_at = now(), claim_acknowledged_at = coalesce(claim_acknowledged_at, now()), claim_expires_at = null,
-                     pickup_temperature_f = $2, cooler_photo_upload_id = $3 where id = $1`,
-      [orderId, p.temperature_f ?? null, p.cooler_photo_upload_id ?? null]);
+                     pickup_temperature_f = $2, cooler_photo_upload_id = $3, pickup_crosscheck = $4 where id = $1`,
+      [orderId, temp, p.cooler_photo_upload_id, gate.mode]);
     await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'in_transit', $2, $3)",
-      [orderId, userId, JSON.stringify({ temperature_f: p.temperature_f ?? null, cold_chain_verified: o.requires_cold_chain })]);
-    await notify(c, o.customer_id, 'driver_eta', 'On the way', o.requires_cold_chain ? `Picked up at ${p.temperature_f}°F, cold chain verified` : 'Your order left the farm', { order_id: orderId });
+      [orderId, userId, JSON.stringify({ temperature_f: temp, cold_chain_verified: manifest.requires_cold_chain, crosscheck: gate.mode, manual_checks: gate.mode === 'manual' ? p.manual_checks : undefined,
+        decision_id: gate.decision_id, package_count: manifest.package_count })]);
+    if (gate.mode === 'manual') {
+      await notify(c, o.owner_id, 'order_update', 'Pickup cross-checked by hand', `${manifest.order_label}: the courier confirmed the manifest checklist without an AI match`, { order_id: orderId });
+    }
+    await notify(c, o.customer_id, 'driver_eta', 'On the way', manifest.requires_cold_chain ? `Sealed at ${temp}°F, cold chain verified` : 'Your order left the farm', { order_id: orderId });
     await advanceBatch(c, o.batch_route_id);
-    await audit(c, userId, 'order.picked_up', 'order', orderId, {}, ip);
+    await audit(c, userId, 'order.picked_up', 'order', orderId, { crosscheck: gate.mode }, ip);
+    return { marker: 'ok' as const };
   }, userId);
+  // The rejection is logged and the farm notified in the committed transaction; then the courier gets the error.
+  if (r.marker === 'reject') throw invalid(r.message);
   return getOrder(userId, orderId);
 }
 

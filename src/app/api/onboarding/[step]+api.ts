@@ -13,6 +13,8 @@ const steps: Record<string, ReturnType<typeof route<any, any>>> = {
   address: route({ roles: ['customer'], body: z.object({ label: z.string().trim().min(1).max(40), address: z.string().trim().min(5).max(300), location: zPoint.optional(), gate_notes: z.string().max(300).nullish(), is_default: z.boolean().optional() }) },
     ({ ctx, body }) => ob.addAddress(ctx.userId, body)),
   'payment-method': route({ roles: ['customer', 'farmer'], body: returnPath }, ({ ctx, body }) => ob.startPaymentMethodSetup(ctx.userId, body.return_path)),
+  'payment-method-refresh': route({ roles: ['customer', 'farmer'], body: z.object({ session_id: z.string().regex(/^cs_[A-Za-z0-9_]+$/).optional() }) },
+    ({ ctx, body }) => ob.syncPaymentMethod(ctx.userId, body.session_id)),
   payouts: route({ roles: ['farmer', 'gig_worker'], body: returnPath.extend({ kind: z.enum(['farmer', 'gig_worker']) }) },
     ({ ctx, body }) => ob.startPayoutOnboarding(ctx.userId, body.kind, body.return_path)),
   'payouts-refresh': route({ roles: ['farmer', 'gig_worker'] }, ({ ctx }) => ob.refreshPayoutStatus(ctx.userId)),

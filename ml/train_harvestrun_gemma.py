@@ -36,7 +36,9 @@ HARVESTRUN_TOOLS: List[Dict[str, Any]] = [
          "order_number": {"type": "integer", "description": "The order number the farmer says, e.g. 104"},
          "weight_lbs": {"type": "number", "description": "Final packed weight in pounds"},
          "item_hint": {"type": "string", "description": "Item name when the order has several weighed items"},
-         "generate_pickup_code": {"type": "boolean"}},
+         "generate_pickup_code": {"type": "boolean"},
+         "package_count": {"type": "integer", "description": "Number of sealed packages going out, e.g. 2"},
+         "holding_temp_f": {"type": "number", "description": "Cold-storage holding temperature the farmer read, in Fahrenheit"}},
          "required": ["order_number", "weight_lbs"]}},
     {"name": "log_harvest_crates",
      "description": "Gig worker: add crates picked to the current farm shift",
@@ -59,6 +61,8 @@ HARVESTRUN_TOOLS: List[Dict[str, Any]] = [
 VOICE_COMMAND_SAMPLES = [
     ("Mark Shepherd order 104 at 5.6 pounds and generate pickup code.",
      {"name": "finalize_order_weight", "arguments": {"order_number": 104, "weight_lbs": 5.6, "generate_pickup_code": True}}),
+    ("Order 104 sealed at 5.6 pounds, two packages, holding at 36 degrees. Generate the pickup QR.",
+     {"name": "finalize_order_weight", "arguments": {"order_number": 104, "weight_lbs": 5.6, "package_count": 2, "holding_temp_f": 36, "generate_pickup_code": True}}),
     ("Weighed goat order 112 at six and a quarter pounds.",
      {"name": "finalize_order_weight", "arguments": {"order_number": 112, "weight_lbs": 6.25, "generate_pickup_code": True}}),
     ("Order 118, the lamb chops came to 3.8 pounds.",
@@ -130,13 +134,19 @@ def train_gemma4_e2b_vision(model_name="unsloth/gemma-4-E2B-it", output_dir="./o
     model = FastVisionModel.get_peft_model(model, r=16, lora_alpha=32, lora_dropout=0.0, bias="none", finetune_vision_layers=True,
                                            finetune_language_layers=True, finetune_attention_modules=True, finetune_mlp_modules=True, random_state=3407)
     imgs = create_placeholder_cooler_images(Path("./data/cooler_photos"))
-    # Same output contract the app validates (src/domain/ai/inspection.ts).
-    prompt = ("Inspect this pickup photo for HarvestRun cold-chain compliance. Reply with JSON only: "
-              '{"approved": boolean, "confidence": number 0-1, "detected_items": string[], "warnings": string[]}.')
+    # Same output contract the app validates (crossCheckSchema in src/domain/pickup.ts). The app
+    # puts the manifest from the pickup QR into the prompt; keep that context in the training prompt.
+    prompt = ("You verify a courier's pickup photo against the farm's sealed manifest for order ORD-104. Expected: label ear tag #G-104 "
+              "or ORD-104; 2 sealed package(s); packages inside an open insulated cooler with ice packs. Reply with JSON only: "
+              '{"manifest_match": boolean, "ocr_tag_matched": boolean, "detected_package_count": integer, "cooler_and_ice_verified": boolean, '
+              '"seal_intact": boolean, "confidence": number 0-1, "discrepancies": string[], "label_text": string}.')
     examples = [
-        (imgs["valid_cooler.jpg"], {"approved": True, "confidence": 0.96, "detected_items": ["insulated cooler", "ice packs", "sealed meat package"], "warnings": []}),
-        (imgs["missing_cooler.jpg"], {"approved": False, "confidence": 0.94, "detected_items": ["vehicle trunk"], "warnings": ["No insulated cooler visible for a cold-chain order"]}),
-        (imgs["damaged_produce.jpg"], {"approved": False, "confidence": 0.91, "detected_items": ["produce crate"], "warnings": ["Crushed packaging; re-pack before transit"]}),
+        (imgs["valid_cooler.jpg"], {"manifest_match": True, "ocr_tag_matched": True, "detected_package_count": 2, "cooler_and_ice_verified": True,
+                                    "seal_intact": True, "confidence": 0.96, "discrepancies": [], "label_text": "ORD-104 #G-104"}),
+        (imgs["missing_cooler.jpg"], {"manifest_match": False, "ocr_tag_matched": True, "detected_package_count": 2, "cooler_and_ice_verified": False,
+                                      "seal_intact": True, "confidence": 0.94, "discrepancies": ["No insulated cooler visible for a cold-chain order"], "label_text": "ORD-104"}),
+        (imgs["damaged_produce.jpg"], {"manifest_match": False, "ocr_tag_matched": False, "detected_package_count": 1, "cooler_and_ice_verified": True,
+                                       "seal_intact": False, "confidence": 0.91, "discrepancies": ["Only 1 of 2 packages", "Torn seal on the visible package"], "label_text": ""}),
     ]
     convos = [{"messages": [{"role": "user", "content": [{"type": "image", "image": str(p)}, {"type": "text", "text": prompt}]},
                             {"role": "assistant", "content": [{"type": "text", "text": json.dumps(t)}]}]}

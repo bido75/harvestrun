@@ -7,6 +7,7 @@ import { watchWifiForDeviceModels } from '@/lib/ai/native-gemma';
 import { api } from '@/lib/api';
 import { useRealtimeConnected } from '@/lib/realtime';
 import { useSession, type Role } from '@/lib/session';
+import { AvatarPassButton } from './id-pass';
 import { useIsWide } from './ui';
 
 const ROLE_TABS: { role: Role; href: string; label: string; short: string; emoji: string }[] = [
@@ -17,12 +18,12 @@ const ROLE_TABS: { role: Role; href: string; label: string; short: string; emoji
 ];
 const PUBLIC = ['/sign-in'];
 
-/** Top bar: one tab per role the account holds (multi-role accounts switch views here), live status, alerts, sign out. */
+/** Top bar: one tab per role the account holds (multi-role accounts switch views here), live status, alerts, profile, and the avatar that opens the Digital ID Pass. */
 export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
   const insets = useSafeAreaInsets();
   const wide = useIsWide();
-  const { status, me, signOut, cart } = useSession();
+  const { status, me, cart } = useSession();
   const cartCount = Object.values(cart.lines).reduce((a, b) => a + b, 0);
   const live = useRealtimeConnected();
 
@@ -62,9 +63,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Pressable onPress={() => router.navigate('/notifications')} accessibilityRole="button" accessibilityLabel={`${me.unread_notifications} unread alerts`}>
                   <Text style={{ color: colors.white, fontSize: 14, fontWeight: '700' }}>🔔{me.unread_notifications ? ` ${me.unread_notifications}` : ''}</Text>
                 </Pressable>
-                <Pressable onPress={signOut} accessibilityRole="button">
-                  <Text style={{ color: '#CFE3D2', fontSize: 13, fontWeight: '600' }}>Sign out</Text>
+                <Pressable onPress={() => router.navigate('/profile')} accessibilityRole="link" accessibilityLabel="Profile and settings" hitSlop={6}>
+                  <Text style={{ color: '#CFE3D2', fontSize: 16 }}>⚙️</Text>
                 </Pressable>
+                <AvatarPassButton />
               </View>
             ) : null}
           </View>

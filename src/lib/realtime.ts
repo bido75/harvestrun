@@ -55,13 +55,14 @@ export function useRealtime(enabled: boolean) {
         es = new EventSource(`${API_BASE}/api/events?access_token=${encodeURIComponent(auth.accessToken() ?? '')}`);
         es.addEventListener('ready', () => setConnected(true));
         es.addEventListener('change', () => { setConnected(true); bump(); });
-        es.onerror = () => { es?.close(); es = null; auth.refresh().finally(() => again()); };
+        es.onerror = () => { es?.close(); es = null; void auth.refresh().finally(() => again()); };
       } else {
         ctrl = new AbortController();
         nativeStream(ctrl.signal).then(() => again(), () => auth.refresh().finally(() => again(5000)));
       }
     }
-    open();
+    // If opening throws (no EventSource, a fetch that fails before streaming), retry like any other drop.
+    open().catch(() => again(5000));
     return () => { stop = true; es?.close(); ctrl?.abort(); if (retry) clearTimeout(retry); setConnected(false); };
   }, [enabled]);
 }

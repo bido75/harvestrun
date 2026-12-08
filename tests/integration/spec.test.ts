@@ -15,7 +15,7 @@ import { pool } from '@/server/db';
 import { env } from '@/server/env';
 import { expireSubstitutions } from '@/server/services/substitutions';
 import { cancellationFee } from '@/domain/cancellation';
-import { call, IDS, JPEG, PASSWORD, sql } from './helpers';
+import { call, IDS, SEAL, JPEG, PASSWORD, sql } from './helpers';
 
 const step = (s: string, token: string, body?: unknown) => call(onboardingRoute.POST, 'POST', `/api/onboarding/${s}`, { token, params: { step: s }, body });
 const adminAct = (view: string, body: unknown) => call(adminRoute.POST, 'POST', `/api/admin/${view}`, { token: T.admin, params: { view }, body });
@@ -289,7 +289,7 @@ describe('slice 3: checkout tax, substitutions and cancellation fees', () => {
     expect(p.status, JSON.stringify(p.json)).toBe(200);
     expect(p.json.lines[0]).toMatchObject({ substitution_status: 'proposed', substitute_name: 'Honeycrisp Apples (5-lb Bag)', proposed_line_total_cents: 1200 });
     expect((await sql('select status from orders where id = $1', [o.id]))[0].status).toBe('substitution_pending');
-    expect((await act('ready', o.id, T.lea, { weights: [] })).status).toBe(409); // cannot pack while the customer decides
+    expect((await act('ready', o.id, T.lea, { ...SEAL, weights: [] })).status).toBe(409); // cannot pack while the customer decides
     expect((await sql("select count(*)::int n from notifications where user_id = $1 and kind = 'substitution' and data->>'order_id' = $2", [IDS.jordan, o.id]))[0].n).toBe(1);
 
     const d = await act('substitution', o.id, T.jordan, { order_item_id: line.id, approve: true });
@@ -297,7 +297,7 @@ describe('slice 3: checkout tax, substitutions and cancellation fees', () => {
     expect(d.json).toMatchObject({ outcome: 'approved', order_status: 'preparing' });
     expect(await stock(IDS.apples)).toBe(applesBefore - 1);
 
-    const ready = await act('ready', o.id, T.lea, { weights: [] });
+    const ready = await act('ready', o.id, T.lea, { ...SEAL, weights: [] });
     expect(ready.status, JSON.stringify(ready.json)).toBe(200);
     const subtotal = 1200, service = Math.round(subtotal * 0.06);
     expect(ready.json.captured_cents).toBe(subtotal + o.delivery_fee_cents + o.pick_fee_cents + service + o.tip_cents);

@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, auth } from './api';
 import { useRealtime } from './realtime';
 import { invalidateAll } from './use-api';
+import type { PassRole, Ring } from '@/domain/id-pass';
 import type { CutSheet } from '@/domain/livestock';
 import type { LivestockFulfillment } from '@/domain/pricing';
 
@@ -22,6 +23,9 @@ export interface Me {
   };
   unread_notifications: number;
   payments_provider: 'stripe' | 'ledger';
+  /** Avatar ring and which Digital ID Pass the avatar opens (null for admin-only accounts). */
+  id_pass: { role: PassRole | null; roles: PassRole[]; ring: Ring | null; avatar_upload_id: string | null; pending_avatar: boolean } | null;
+  checkout_defaults: { default_fulfillment_mode: 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver' | null; default_tip_cents: number | null } | null;
 }
 
 /** Buyer choices for live animals in the cart: one fulfillment for the order, a cut sheet per animal. */
@@ -59,7 +63,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    auth.refresh().then((ok) => (ok ? reloadMe() : setStatus('signed_out')));
+    void auth.refresh().then((ok) => (ok ? reloadMe() : setStatus('signed_out')));
     return auth.onChange((signedIn) => { if (!signedIn) { setMe(null); setStatus('signed_out'); } });
   }, [reloadMe]);
 

@@ -66,10 +66,27 @@ export async function pickDocument(): Promise<{ uri: string; mime: string } | nu
 /** Turn-by-turn in the phone's maps app (Apple Maps / Google Maps), or Google Maps on web. */
 export function openNavigation(to: { lat: number; lng: number }, label: string) {
   const q = `${to.lat},${to.lng}`;
+  const web = `https://www.google.com/maps/dir/?api=1&destination=${q}`;
   const url = Platform.select({
     ios: `http://maps.apple.com/?daddr=${q}&q=${encodeURIComponent(label)}`,
     android: `google.navigation:q=${q}`,
-    default: `https://www.google.com/maps/dir/?api=1&destination=${q}`,
+    default: web,
   });
-  Linking.openURL(url!);
+  // openURL rejects when no app handles the link (an Android phone without Google Maps): use the browser.
+  void Linking.openURL(url!).catch(() => Linking.openURL(web).catch(() => undefined));
+}
+
+/**
+ * Profile portrait, cropped square. A cleared gig worker's portrait is their pass photo, so it must be a
+ * live front-camera selfie (reviewed before it replaces the old one); everyone else may pick from the library.
+ */
+export async function pickPortrait(liveSelfie: boolean): Promise<string | null> {
+  if (Platform.OS !== 'web' && liveSelfie) {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (perm.status !== 'granted') throw new Error('Camera permission is needed for a live selfie');
+    const r = await ImagePicker.launchCameraAsync({ quality: 0.7, mediaTypes: ['images'], cameraType: ImagePicker.CameraType.front, allowsEditing: true, aspect: [1, 1] });
+    return r.canceled ? null : r.assets[0].uri;
+  }
+  const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1] });
+  return r.canceled ? null : r.assets[0].uri;
 }

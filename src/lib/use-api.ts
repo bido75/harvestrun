@@ -35,11 +35,11 @@ export function useApi<T>(path: string | null, pollMs = 20000) {
   useEffect(() => {
     pathRef.current = path;
     if (!path) return;
-    refresh();
+    void refresh(); // handles its own errors
     const off = onInvalidate(refresh);
     let ticks = 0;
     // Poll every 4 s while the live stream is down, otherwise every pollMs as a safety net.
-    const t = pollMs > 0 ? setInterval(() => { ticks += 4000; if (!isLive() || ticks >= pollMs) { ticks = 0; refresh(); } }, 4000) : undefined;
+    const t = pollMs > 0 ? setInterval(() => { ticks += 4000; if (!isLive() || ticks >= pollMs) { ticks = 0; void refresh(); } }, 4000) : undefined;
     return () => {
       off();
       if (t) clearInterval(t);

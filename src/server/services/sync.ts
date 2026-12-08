@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { eventHash } from '@/domain/ai/sha256';
 import { voiceTools } from '@/domain/ai/voice-tools';
 import { checkColdChainTemp } from '@/domain/guardrails';
+import { handlingBlockReason } from '@/domain/pickup';
 import { asService, many, one } from '../db';
 import { HttpError } from '../errors';
 import { audit } from '../http';
@@ -87,16 +88,23 @@ async function apply(userId: string, e: SyncEvent, ip: string): Promise<Outcome>
       if (weighed.length !== 1) {
         return { status: 'conflict', message: weighed.length ? `Order #${p.order_number} has ${weighed.length} weighed items; enter each weight on the order card` : `Order #${p.order_number} has no weighed items; mark it ready on the order card` };
       }
-      const r = await orders.finalizeAndReady(userId, o.id, [{ order_item_id: weighed[0].id, final_weight_lbs: p.weight_lbs }], ip);
+      if (!p.package_count) return { status: 'conflict', message: `Say how many sealed packages order #${p.order_number} has, e.g. "order ${p.order_number} at ${p.weight_lbs} pounds, 2 packages, 36 degrees"` };
+      const r = await orders.finalizeAndReady(userId, o.id, [{ order_item_id: weighed[0].id, final_weight_lbs: p.weight_lbs }], ip,
+        { package_count: p.package_count, farmer_verified_temp_f: p.holding_temp_f });
       return { status: 'applied', message: `Order #${p.order_number} weighed at ${p.weight_lbs} lb, charged ${(r.captured_cents / 100).toFixed(2)} USD, pickup code ready`, data: { order_id: o.id, captured_cents: r.captured_cents } };
     }
     case 'log_harvest_crates': {
       const p = ctxSchemas.log_harvest_crates.parse(e.payload);
       return asService(async (c) => {
-        const s = await one<{ id: string; title: string; start_time: Date; end_time: Date }>(c,
-          `select id, title, start_time, end_time from farm_shifts where worker_id = $1 and status = 'in_progress' and ($2::uuid is null or id = $2) order by start_time desc limit 1 for update`,
+        const s = await one<{ id: string; title: string; start_time: Date; end_time: Date; status: string; clock_in_at: Date | null; clock_out_at: Date | null; farm_labor_approved: boolean }>(c,
+          `select s.id, s.title, s.start_time, s.end_time, s.status, t.clock_in_at, t.clock_out_at, coalesce(w.farm_labor_approved, false) as farm_labor_approved
+             from farm_shifts s left join shift_timecards t on t.shift_id = s.id left join worker_profiles w on w.user_id = s.worker_id
+            where s.worker_id = $1 and s.status = 'in_progress' and ($2::uuid is null or s.id = $2) order by s.start_time desc limit 1 for update of s`,
           [userId, p.shift_id ?? null]);
         if (!s) return { status: 'conflict', message: 'No shift in progress to log crates against' } satisfies Outcome;
+        // Only a Farm Labor-approved worker clocked into the farm's shift handles or packs food.
+        const blocked = handlingBlockReason({ farm_labor_approved: s.farm_labor_approved, clock_in_at: s.clock_in_at, clock_out_at: s.clock_out_at, shift_status: s.status });
+        if (blocked) return { status: 'rejected', message: blocked } satisfies Outcome;
         const t = await one<{ crates_logged: number }>(c, 'update shift_timecards set crates_logged = coalesce(crates_logged, 0) + $2 where shift_id = $1 and clock_out_at is null returning crates_logged', [s.id, p.crates]);
         if (!t) return { status: 'conflict', message: 'You already clocked out of this shift' } satisfies Outcome;
         await audit(c, userId, 'shift.crates_logged', 'farm_shift', s.id, { crates: p.crates, occurred_at: e.occurred_at, via: 'voice' }, ip);

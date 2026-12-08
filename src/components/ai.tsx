@@ -1,10 +1,9 @@
-// Gemma AI UI pieces: field voice copilot, pickup photo check, farm staffing advice, and the
+// Gemma AI UI pieces: field voice copilot, farm staffing advice, and the
 // admin AI console. Everything here degrades to manual/deterministic flows when no model answers.
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { describeToolCall, type ToolCall } from '@/domain/ai/voice-tools';
 import { autoDownloadState, downloadDeviceModel, hasNativeGemma, installedModels, onAutoDownload, removeDeviceModel, type AutoDownloadState, type DeviceModelName } from '@/lib/ai/native-gemma';
-import { inspectPickupPhoto, overrideDecision, type InspectionOutcome } from '@/lib/ai/vision';
 import { useVoiceCommand } from '@/lib/ai/voice';
 import { api } from '@/lib/api';
 import { money } from '@/lib/format';
@@ -89,44 +88,6 @@ export function VoiceCopilot({ role, farmId, orderId, onTemperature }: { role: '
         <Notice key={r.client_event_id}>Synced action needs attention: {r.message}</Notice>
       ))}
     </Card>
-  );
-}
-
-// --- Pickup photo check ----------------------------------------------------------------------
-export function PickupInspection({ orderId, uploadId, localUri, requiresColdChain, items }: {
-  orderId: string; uploadId: string; localUri: string; requiresColdChain: boolean; items: { name: string; category?: string }[];
-}) {
-  // Results are keyed by the photo, so a new photo starts fresh without resetting state in the effect.
-  const key = `${orderId}:${uploadId}`;
-  const [res, setRes] = useState<{ key: string; out: InspectionOutcome } | null>(null);
-  const [reason, setReason] = useState('');
-  const [overriddenKey, setOverriddenKey] = useState<string | null>(null);
-  const r = res?.key === key ? res.out : null;
-  const overridden = overriddenKey === key;
-  const { run, busy, error } = useAction();
-  useEffect(() => {
-    let live = true;
-    inspectPickupPhoto({ orderId, uploadId, localUri, requiresColdChain, items }).then((x) => live && setRes({ key, out: x }), () => live && setRes({ key, out: { decision_id: null, verdict: 'unavailable', result: null, source: 'fallback' } }));
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderId, uploadId]);
-  if (!r) return <P small muted>🔎 Checking the photo…</P>;
-  const warn = r.result?.warnings?.length ? ` ${r.result.warnings.join('; ')}` : '';
-  if (r.verdict === 'unavailable') return <P small muted>AI photo check unavailable. The temperature and photo rules still apply.</P>;
-  if (r.verdict === 'approved') return <Notice tone="green">✓ Photo check passed{r.result?.detected_items.length ? `: ${r.result.detected_items.slice(0, 4).join(', ')}` : ''}</Notice>;
-  if (r.verdict === 'needs_review' || overridden) return <Notice tone="amber">{overridden ? 'Override recorded.' : `Photo check unsure (${Math.round((r.result?.confidence ?? 0) * 100)}%).`}{warn}</Notice>;
-  return (
-    <View style={{ gap: 6 }}>
-      <Notice>Photo check flagged this pickup.{warn} Fix it and retake the photo, or override with a reason.</Notice>
-      {r.decision_id ? (
-        <Row wrap>
-          <View style={{ flex: 1, minWidth: 200 }}><Field label="Override reason" value={reason} onChangeText={setReason} placeholder="Cooler is under the bags; label checked by hand" /></View>
-          <Button small variant="secondary" title="Override" busy={busy === 'ov'} disabled={reason.trim().length < 3}
-            onPress={async () => { const ok = await run('ov', () => overrideDecision(r.decision_id!, 'overridden', reason)); if (ok !== undefined) setOverriddenKey(key); }} />
-        </Row>
-      ) : null}
-      {error ? <Notice>{error}</Notice> : null}
-    </View>
   );
 }
 

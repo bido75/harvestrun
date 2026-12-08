@@ -6,9 +6,12 @@ import { deviceId, tokenStore } from './token-store';
 // Where the API lives. On web the API is served from the same origin as the page, so a relative
 // base always works. On a phone "localhost" is the phone itself, so in development we use the
 // dev server's LAN host (the one Expo Go loaded the bundle from) unless a non-local URL is set.
+// A private LAN address (10.x, 192.168.x, 172.16-31.x) counts as local: the PC's LAN IP changes
+// between networks, and on web it would make every call cross-origin and fail the CORS preflight.
+const LOCAL_HOST = /\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:|\/|$)/;
 function resolveApiBase(): string {
   const configured = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '');
-  const isLocal = !configured || /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(configured);
+  const isLocal = !configured || LOCAL_HOST.test(configured);
   if (Platform.OS === 'web') return isLocal ? '' : configured;
   if (!isLocal) return configured;
   const hostUri = Constants.expoConfig?.hostUri ?? (Constants as any).expoGoConfig?.debuggerHost;
@@ -40,14 +43,21 @@ export const auth = {
   /** Exchange the stored refresh token for a new pair (single flight). */
   async refresh(): Promise<boolean> {
     if (refreshing) return refreshing;
+    // Never rejects: callers fire this from effects and timers, where a rejection would go unhandled.
+    // Secure storage can throw (locked keychain, corrupted keystore, storage disabled on web) and a proxy
+    // can answer 200 with a non-JSON body; both count as a failed refresh.
     refreshing = (async () => {
-      const rt = await tokenStore.get();
-      if (!rt) return false;
-      const res = await fetch(`${API_BASE}/api/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: rt }) }).catch(() => null);
-      if (!res) return !!access; // offline: keep what we have
-      if (!res.ok) { await auth.set(null); return false; }
-      await auth.set(await res.json());
-      return true;
+      try {
+        const rt = await tokenStore.get();
+        if (!rt) return false;
+        const res = await fetch(`${API_BASE}/api/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: rt }) }).catch(() => null);
+        if (!res) return !!access; // offline: keep what we have
+        if (!res.ok) { await auth.set(null); return false; }
+        await auth.set(await res.json());
+        return true;
+      } catch {
+        return false;
+      }
     })().finally(() => { refreshing = null; });
     return refreshing;
   },
