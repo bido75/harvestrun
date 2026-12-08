@@ -6,6 +6,7 @@ import { HttpError, conflict, invalid, unauthorized } from '../errors';
 import { audit } from '../http';
 import { sendEmail, sendSms } from '../providers/messaging';
 import * as pay from '../providers/payments';
+import { passSummary } from './id-pass';
 
 const SELF_SERVE_ROLES: UserRole[] = ['customer', 'farmer', 'gig_worker'];
 
@@ -153,7 +154,11 @@ export async function me(userId: string) {
     if (roles.includes('farmer')) onboarding.farmer = await farmerOnboarding(c, userId, u!);
     if (roles.includes('gig_worker')) onboarding.gig_worker = await workerOnboarding(c, userId, u!);
     const unread = await one<{ n: number }>(c, 'select count(*)::int n from notifications where user_id = $1 and read_at is null', [userId]);
-    return { user: u, roles, onboarding, unread_notifications: unread?.n ?? 0, payments_provider: pay.provider() };
+    // Avatar ring colour and which Digital ID Pass a tap on the avatar opens.
+    const id_pass = await passSummary(c, userId, roles, (u?.active_role as string | null) ?? null);
+    const checkout_defaults = await one<{ default_fulfillment_mode: string | null; default_tip_cents: number | null }>(c,
+      'select default_fulfillment_mode, default_tip_cents from user_preferences where user_id = $1', [userId]);
+    return { user: u, roles, onboarding, unread_notifications: unread?.n ?? 0, payments_provider: pay.provider(), id_pass, checkout_defaults: checkout_defaults ?? null };
   });
 }
 

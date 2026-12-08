@@ -144,6 +144,27 @@ export async function newestCard(customerId: string) {
   return list.data[0]?.id ?? null;
 }
 
+/** Cards saved on a Stripe customer, newest first (for the profile's payment methods list). */
+export async function listCards(customerId: string) {
+  const list = await stripe().customers.listPaymentMethods(customerId, { type: 'card', limit: 20 });
+  return list.data.map((pm) => ({
+    id: pm.id,
+    label: pm.card ? `${pm.card.brand[0].toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : pm.type,
+    exp: pm.card ? `${String(pm.card.exp_month).padStart(2, '0')}/${String(pm.card.exp_year).slice(-2)}` : null,
+    customer: typeof pm.customer === 'string' ? pm.customer : pm.customer?.id ?? null,
+  }));
+}
+
+export async function detachCard(pmId: string) {
+  await stripe().paymentMethods.detach(pmId);
+}
+
+/** Which Stripe customer a saved card belongs to (null if it isn't attached). */
+export async function cardCustomer(pmId: string) {
+  const pm = await stripe().paymentMethods.retrieve(pmId);
+  return typeof pm.customer === 'string' ? pm.customer : pm.customer?.id ?? null;
+}
+
 export async function describePaymentMethod(pmId: string) {
   const pm = await stripe().paymentMethods.retrieve(pmId);
   return pm.card ? `${pm.card.brand[0].toUpperCase()}${pm.card.brand.slice(1)} •••• ${pm.card.last4}` : pm.type;

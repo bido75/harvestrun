@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { CutSheetSummary } from '@/components/livestock';
 import { Badge, Button, Card, Chip, Columns, Divider, Field, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen } from '@/components/ui';
 import { FULFILLMENT_LABEL } from '@/domain/livestock';
+import { TIP_CHOICES } from '@/domain/preferences';
 import { api, newIdempotencyKey } from '@/lib/api';
 import { MODE_LABEL, money } from '@/lib/format';
 import { useSession } from '@/lib/session';
@@ -11,15 +12,17 @@ import type { Address, Farm, Order, Quote } from '@/lib/types';
 import { useApi } from '@/lib/use-api';
 
 type Mode = keyof typeof MODE_LABEL;
-const TIPS = [0, 300, 500, 800];
+const TIPS = TIP_CHOICES;
 
 export default function Checkout() {
   const { cart, clearCart, me } = useSession();
   const { data: farm } = useApi<Farm>(cart.farm_id ? `/api/farms/${cart.farm_id}` : null, 0);
   const { data: addresses } = useApi<Address[]>('/api/addresses', 0);
   const [pickedAddress, setAddressId] = useState<string | null>(null);
-  const [pickedMode, setMode] = useState<Mode>('express_delivery');
-  const [tip, setTip] = useState(500);
+  const [pickedMode, setMode] = useState<Mode | null>(null);
+  const [pickedTip, setTip] = useState<number | null>(null);
+  // Profile > Preferences sets the starting fulfillment mode and tip; the buyer can still change both here.
+  const tip = pickedTip ?? me?.checkout_defaults?.default_tip_cents ?? 500;
   const [notes, setNotes] = useState('');
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
@@ -35,7 +38,8 @@ export default function Checkout() {
   // Live animals ride express only; butchered animals can go express or in the neighborhood batch.
   const modes = useMemo(() => (farm ? ([['express_delivery', farm.supports_express || livestock?.fulfillment === 'live_pickup'], ['scheduled_batch', farm.supports_batch && livestock?.fulfillment !== 'live_pickup'],
     ['hybrid_pick_deliver', farm.supports_hybrid_pick && !livestock]] as const).filter(([, ok]) => ok).map(([m]) => m) : []), [farm, livestock]);
-  const mode: Mode = modes.length && !modes.includes(pickedMode) ? modes[0] : pickedMode;
+  const wanted: Mode = pickedMode ?? me?.checkout_defaults?.default_fulfillment_mode ?? 'express_delivery';
+  const mode: Mode = modes.length && !modes.includes(wanted) ? modes[0] : wanted;
 
   const body = useMemo(() => cart.farm_id && addressId ? ({
     farm_id: cart.farm_id, mode, address_id: addressId, tip_cents: tip, delivery_notes: notes || null,

@@ -121,9 +121,12 @@ export async function workerShifts(userId: string, here?: { lat: number; lng: nu
         where s.worker_id = $1 and s.status in ('claimed', 'in_progress', 'pending_approval') order by s.start_time`, [userId]);
     const cards = await many<{ shift_id: string }>(c, 'select * from shift_timecards where shift_id = any($1::uuid[])', [mine.map((s) => s.id)]);
     const blocked = !w?.farm_labor_approved ? 'Farm shifts need Farm Labor approval' : null;
+    const pref = await one<{ preferred_gig_types: string }>(c, 'select preferred_gig_types from user_preferences where user_id = $1', [userId]);
+    const shiftsHidden = pref?.preferred_gig_types === 'deliveries';
     return {
       blocked_reason: blocked,
-      open: open.map((s) => ({ ...s, blocked_reason: blocked ?? ((s as { requires_cooler_vehicle: boolean }).requires_cooler_vehicle && !w?.has_insulated_cooler ? 'Needs a verified cooler vehicle' : null) })),
+      shifts_hidden: shiftsHidden,
+      open: (shiftsHidden ? [] : open).map((s) => ({ ...s, blocked_reason: blocked ?? ((s as { requires_cooler_vehicle: boolean }).requires_cooler_vehicle && !w?.has_insulated_cooler ? 'Needs a verified cooler vehicle' : null) })),
       mine: mine.map((s) => ({ ...s, timecard: cards.find((t) => t.shift_id === s.id) ?? null })),
     };
   });

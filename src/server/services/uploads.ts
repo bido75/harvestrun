@@ -1,11 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { asService, asUser, one } from '../db';
 import { forbidden, invalid, notFound } from '../errors';
+import { stripImageMetadata } from '../image-meta';
 import { getObject, putObject, storageKind } from '../providers/storage';
 
 const MIME: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'application/pdf': 'pdf' };
 const MAX_BYTES = 10 * 1024 * 1024;
-export const UPLOAD_KINDS = ['cooler_verification', 'cooler_pickup', 'delivery_proof', 'compliance_doc', 'selfie', 'chat_image', 'substitution', 'livestock_photo', 'other'] as const;
+/** Profile portraits: small, and only formats whose metadata we can strip. */
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+const AVATAR_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
+export const UPLOAD_KINDS = ['cooler_verification', 'cooler_pickup', 'delivery_proof', 'compliance_doc', 'selfie', 'chat_image', 'substitution', 'livestock_photo', 'avatar', 'other'] as const;
 export type UploadKind = (typeof UPLOAD_KINDS)[number];
 
 function sniff(buf: Buffer): string | null {
@@ -23,6 +27,12 @@ export async function saveUpload(userId: string, kind: UploadKind, data: Buffer,
   if (data.length > MAX_BYTES) throw invalid('Files must be 10 MB or smaller');
   const mime = sniff(data);
   if (!mime) throw invalid('Upload a JPEG, PNG, WEBP, HEIC photo or a PDF');
+  if (kind === 'avatar') {
+    if (!AVATAR_MIME.has(mime)) throw invalid('Profile photos must be JPEG, PNG or WEBP');
+    if (data.length > AVATAR_MAX_BYTES) throw invalid('Profile photos must be 5 MB or smaller');
+    // GPS position, device serials and capture time come off before the file is stored.
+    try { data = stripImageMetadata(data, mime); } catch { throw invalid('That photo file is damaged. Try another one.'); }
+  }
   if (kind !== 'compliance_doc' && mime === 'application/pdf') throw invalid('Upload a photo');
   if (claimedMime && claimedMime !== mime && !(claimedMime === 'image/jpg' && mime === 'image/jpeg')) {
     // trust the bytes, not the header
@@ -50,6 +60,16 @@ export async function readUpload(userId: string, uploadId: string) {
                            where (o.cooler_photo_upload_id = u.id or o.delivery_photo_upload_id = u.id)
                              and $2 in (o.customer_id, o.driver_id, f.owner_id))
                or exists (select 1 from livestock_animals la where la.photo_upload_id = u.id)
+               -- A portrait: visible to people who share an open order or shift with its owner, or who
+               -- verified the owner's Digital ID Pass in the last day.
+               or (u.kind = 'avatar' and exists (select 1 from users au where au.avatar_upload_id = u.id and (
+                     exists (select 1 from digital_id_verifications v where v.subject_user_id = au.id and v.verifier_user_id = $2
+                              and v.result = 'valid' and v.verified_at > now() - interval '24 hours')
+                     or exists (select 1 from orders o join farms f on f.id = o.farm_id
+                                 where o.status in ('pending', 'preparing', 'substitution_pending', 'ready_for_pickup', 'in_transit')
+                                   and au.id in (o.customer_id, o.driver_id, f.owner_id) and $2 in (o.customer_id, o.driver_id, f.owner_id))
+                     or exists (select 1 from farm_shifts s join farms f on f.id = s.farm_id
+                                 where s.status in ('claimed', 'in_progress') and au.id in (s.worker_id, f.owner_id) and $2 in (s.worker_id, f.owner_id)))))
                or exists (select 1 from masked_messages m join masked_threads t on t.id = m.thread_id
                            where m.upload_id = u.id and $2 = any(t.participants))) as allowed
          from uploads u where u.id = $1`,

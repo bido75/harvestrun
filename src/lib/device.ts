@@ -73,3 +73,18 @@ export function openNavigation(to: { lat: number; lng: number }, label: string) 
   });
   Linking.openURL(url!);
 }
+
+/**
+ * Profile portrait, cropped square. A cleared gig worker's portrait is their pass photo, so it must be a
+ * live front-camera selfie (reviewed before it replaces the old one); everyone else may pick from the library.
+ */
+export async function pickPortrait(liveSelfie: boolean): Promise<string | null> {
+  if (Platform.OS !== 'web' && liveSelfie) {
+    const perm = await ImagePicker.requestCameraPermissionsAsync();
+    if (perm.status !== 'granted') throw new Error('Camera permission is needed for a live selfie');
+    const r = await ImagePicker.launchCameraAsync({ quality: 0.7, mediaTypes: ['images'], cameraType: ImagePicker.CameraType.front, allowsEditing: true, aspect: [1, 1] });
+    return r.canceled ? null : r.assets[0].uri;
+  }
+  const r = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1] });
+  return r.canceled ? null : r.assets[0].uri;
+}
