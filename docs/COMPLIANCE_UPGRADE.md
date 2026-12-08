@@ -49,6 +49,40 @@ Nothing is loosened, and nobody loses work the day the migration runs.
 - Migration 0018 seeds 17 documents from `harvestRun compliance.txt` as **`2026-12-draft-1`, not enforced, marked "DRAFT, pending counsel review"**. Publish counsel-approved text as a new version (`POST /api/admin/legal-publish`), then enforce it.
 - Farmers with an unaccepted enforced farmer document cannot post shifts until they accept it.
 
+## Performance watchdog
+
+The nightly compliance watchdog stores 90-day metrics on `worker_profiles`: `completion_rate`, `on_time_arrival_rate`, `cancellation_rate`, `customer_rating_avg`, `farmer_rating_avg` and `no_show_count_90d`.
+
+- They read delivered orders, completed shifts, reviews and the new `worker_reliability_events` table.
+- That table records no-shows (claim lapsed, route not started, shift not clocked in), late pickups and worker cancellations. It is backfilled from 90 days of `order_events`.
+- A profile is flagged for review (`review_flagged_at`, `review_flag_reason`, `review_flag_source`) when either of these is true:
+  - more than 2 no-shows in 90 days;
+  - an average rating below 4.0, counted once there are at least 5 ratings.
+- Fraud, safety and property-damage reports also flag the person reported.
+- A flag removes clean standing, which costs Trusted Worker (Tier 3). It never blocks Tier 2 gigs.
+- Performance flags clear themselves when the numbers recover. Incident and admin flags are closed by an admin with a reason code.
+
+## Incidents (P1–P4)
+
+| Severity | Respond | Default for |
+| --- | --- | --- |
+| P1 | immediately | SOS, injury, threats/violence |
+| P2 | < 1 hour | harassment, identity fraud, fraud, theft, delivery tampering, safety or equipment violation |
+| P3 | < 4 hours | vehicle, animal, property damage |
+| P4 | < 24 hours | weather, other |
+
+- **Reporting.** People on an order or shift can report the driver, customer, farm or worker (`POST /api/v1/safety/report`). SOS is unchanged.
+- **Snapshots.** Every new incident, SOS included, gets an evidence snapshot in `incident_evidence_snapshots`:
+  - Parts: the order and its events, the shift and timecards, GPS pings, masked messages, photos, and the verification records of both people.
+  - Each part has a SHA-256 of the stored JSON (`sha256(payload::text)`).
+  - The table is append-only. "Snapshot again" adds a new set.
+- **Litigation hold.** New incidents start on legal hold. While it is on, the records can't be purged, and neither person's account can be deleted or anonymized. Compliance releases a hold with a reason code and step-up.
+- **Immediate suspension.** Reports of identity fraud, theft, threats/violence or delivery tampering, and P1/P2 safety or equipment violations, pause the reported account at once:
+  - The person is notified and their sessions are revoked.
+  - Admins reinstate them from the incident card.
+  - Turn this off in Admin → Workers → Agreements & policy ("Review first") if you'd rather review before pausing.
+- **Re-grading.** Admins can re-grade severity with a reason code. The response deadline is recomputed from when the incident was filed.
+
 ## Data retention
 
 `data_retention_records` classes: identity, financial/tax and gig telemetry 7 years; messages 3 years; incidents and legal/insurance 10+ years.
@@ -60,6 +94,7 @@ Nothing is loosened, and nobody loses work the day the migration runs.
 | --- | --- |
 | `0017_worker_tiers_legal.sql` | Tier, identity, GPS, equipment and grace columns; `compliance_settings`, `legal_documents`, `user_legal_acceptances`, `data_retention_records`; tier-aware claim guards for orders and shifts |
 | `0018_legal_document_drafts.sql` | Draft legal documents (not enforced) |
+| `0019_performance_incidents.sql` | `worker_reliability_events` (with a 90-day backfill), performance metrics and review flag, incident severity/deadline/subject/hold, `incident_evidence_snapshots` (append-only), auto-suspend policy switch; shift no-shows are now logged |
 
 Run `npm run db:migrate && npm run db:seed`.
 
@@ -70,4 +105,6 @@ Run `npm run db:migrate && npm run db:seed`.
 - `GET /api/compliance/can-claim?order_id=|shift_id=`: dry-run claim check.
 - `POST /api/compliance/accept-agreements {role, document_ids, agree: true}`
 - `POST /api/onboarding/identity | identity-doc | gps-permission | equipment-operator | driver-docs`
+- `POST /api/v1/safety/report {kind, subject, order_id | shift_id, notes}`
+- Admin: `GET /api/admin/incident-detail?id=`, `POST /api/admin/incident-severity | incident-hold | incident-snapshot | review-flag-clear | auto-suspend-policy`
 - Admin: `GET /api/admin/legal`, `POST /api/admin/legal-publish | legal-enforce | background-policy`. Gear review takes `identity` and `equipment`.

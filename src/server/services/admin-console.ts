@@ -548,9 +548,11 @@ export async function dispatchBoard() {
               w.driving_suspended_at is not null as driving_suspended
          from worker_profiles w join users u on u.id = w.user_id where w.is_online and w.current_location is not null limit 300`),
     incidents: await many(c,
-      `select i.id, i.kind, i.status, i.order_id, i.shift_id, i.farm_address, i.notes, i.created_at, i.acknowledged_at, u.full_name as reporter_name, u.phone as reporter_phone,
+      `select i.id, i.kind, i.severity, i.response_due_at, i.status, i.order_id, i.shift_id, i.farm_address, i.notes, i.created_at, i.acknowledged_at,
+              i.litigation_hold, i.subject_user_id, i.subject_suspended, su.full_name as subject_name, u.full_name as reporter_name, u.phone as reporter_phone,
               case when i.location is null then null else ${geoJson('i.location')} end as location
-         from safety_incidents i join users u on u.id = i.reporter_id where i.status <> 'resolved' order by i.created_at desc`),
+         from safety_incidents i join users u on u.id = i.reporter_id left join users su on su.id = i.subject_user_id
+        where i.status <> 'resolved' order by i.severity, i.response_due_at, i.created_at desc`),
   }));
   const now = Date.now();
   const orders = data.orders.map((o) => ({ ...o, sla: slaWarnings(o, now) }));

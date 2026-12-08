@@ -7,6 +7,7 @@ import { notify, notifyMany } from './notify';
 import { recomputeFarmOnboarding } from './onboarding';
 import { optimizeBatches } from './batches';
 import { processPendingTransfers } from './settlement';
+import { recordReliabilityEvent } from './incidents';
 import { expireSubstitutions } from './substitutions';
 
 export const WATCHDOG = {
@@ -30,6 +31,7 @@ async function redispatch(c: Db, o: { id: string; driver_id: string; customer_id
                                    dispatch_priority = dispatch_priority + 1, redispatch_count = redispatch_count + 1
                   where id = $1`, [o.id]);
   await c.query('update worker_profiles set strike_count = strike_count + 1 where user_id = $1', [o.driver_id]);
+  await recordReliabilityEvent(c, { workerId: o.driver_id, kind: event === 'pickup_late_redispatched' ? 'late' : 'no_show', orderId: o.id, note: reason });
   await c.query('insert into order_events (order_id, type, data) values ($1, $2, $3)', [o.id, event, JSON.stringify({ previous_driver: o.driver_id, reason })]);
   await notify(c, o.owner_id, 'redispatch', 'Finding a new driver', `Order #${o.order_number}: ${reason}. It is back on the board with priority.`, { order_id: o.id });
   await notify(c, o.customer_id, 'order_update', 'Finding a new driver', 'Your driver could not make it; we are re-dispatching your order.', { order_id: o.id });
@@ -69,6 +71,7 @@ export async function releaseStaleDrivers() {
                       where batch_route_id = $1 and status in ('pending', 'preparing', 'substitution_pending', 'ready_for_pickup')`, [b.id]);
       await c.query("update batch_routes set driver_id = null, status = 'forming', assigned_at = null where id = $1", [b.id]);
       await c.query('update worker_profiles set strike_count = strike_count + 1 where user_id = $1', [b.driver_id]);
+      await recordReliabilityEvent(c, { workerId: b.driver_id, kind: 'no_show', note: 'batch route not started within 10 minutes' });
       await notify(c, b.driver_id, 'redispatch', 'Route released', 'You did not start the route within 10 minutes. A strike was added.', { batch_route_id: b.id });
     }
     // Shifts whose claim lease ran out without a clock-in re-open (same rule as before).

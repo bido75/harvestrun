@@ -50,7 +50,7 @@ export async function userHasLitigationHold(c: Db, userId: string) {
         where r.litigation_hold and (
           (r.entity_type = 'identity' and r.entity_id = $1)
           or (r.entity_type = 'legal_insurance' and r.entity_id in (select id from user_legal_acceptances where user_id = $1))
-          or (r.entity_type = 'incident' and r.entity_id in (select id from safety_incidents where reporter_id = $1)))
-     ) as held`, [userId]);
+          or (r.entity_type = 'incident' and r.entity_id in (select id from safety_incidents where $1 in (reporter_id, subject_user_id))))
+     ) or exists (select 1 from safety_incidents i where i.litigation_hold and $1 in (i.reporter_id, i.subject_user_id)) as held`, [userId]);
   return !!r?.held;
 }

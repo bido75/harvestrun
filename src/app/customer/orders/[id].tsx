@@ -2,7 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Image, Linking, View } from 'react-native';
 import { ChatPanel } from '@/components/chat';
-import { RateCard } from '@/components/safety';
+import { RateCard, ReportProblem } from '@/components/safety';
 import { CutSheetSummary } from '@/components/livestock';
 import { StatusTracker } from '@/components/status-tracker';
 import { FULFILLMENT_LABEL } from '@/domain/livestock';
@@ -151,6 +151,7 @@ export default function OrderDetail() {
       {['delivered', 'refunded', 'disputed'].includes(o.status) ? (
         <RateCard orderId={o.id} targets={o.driver_id ? ['farm', 'worker'] : ['farm']} existing={o.my_reviews ?? []} />
       ) : null}
+      {o.status !== 'cancelled' ? <ReportProblem orderId={o.id} subjects={o.driver_id ? ['driver', 'farmer'] : ['farmer']} /> : null}
       {canDispute ? (
         <Card>
           <H3>Something wrong?</H3>
