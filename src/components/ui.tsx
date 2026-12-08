@@ -2,6 +2,8 @@ import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
+  Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -42,7 +44,7 @@ export function Screen({ children }: { children: ReactNode }) {
 }
 
 /** Two columns on tablet/desktop, stacked on phones. */
-export function Columns({ left, right, ratio = 1.4 }: { left: ReactNode; right: ReactNode; ratio?: number }) {
+export function Columns({ left, right, ratio = 1.4, stickyRight }: { left: ReactNode; right: ReactNode; ratio?: number; stickyRight?: boolean }) {
   const wide = useIsWide();
   if (!wide) {
     return (
@@ -55,7 +57,7 @@ export function Columns({ left, right, ratio = 1.4 }: { left: ReactNode; right: 
   return (
     <View style={{ flexDirection: 'row', gap: space.lg, alignItems: 'flex-start' }}>
       <View style={{ flex: ratio, gap: space.lg }}>{left}</View>
-      <View style={{ flex: 1, gap: space.lg }}>{right}</View>
+      <View style={[{ flex: 1, gap: space.lg }, stickyRight && Platform.OS === 'web' ? ({ position: 'sticky', top: space.lg } as unknown as ViewStyle) : null]}>{right}</View>
     </View>
   );
 }
@@ -183,12 +185,32 @@ export function ToggleRow({ label, hint, value, onChange, disabled }: { label: s
   );
 }
 
-export function Field({ label, ...props }: TextInputProps & { label: string }) {
+/** Text input. `cream` marks an editable weight / price the farmer fills in (amber-cream, per the design system). */
+export function Field({ label, cream, ...props }: TextInputProps & { label: string; cream?: boolean }) {
   return (
     <View style={{ gap: space.xs, flex: 1, minWidth: 120 }}>
       <Text style={styles.fieldLabel}>{label}</Text>
-      <TextInput placeholderTextColor={colors.textMuted} style={styles.input} aria-label={label} {...props} />
+      <TextInput placeholderTextColor={colors.textMuted} style={[styles.input, cream && { backgroundColor: colors.cream, borderColor: colors.creamBorder, fontWeight: '700' }]} aria-label={label} {...props} />
     </View>
+  );
+}
+
+/** Bottom drawer on phones, centered dialog on wide screens. */
+export function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+  const wide = useIsWide();
+  return (
+    <Modal visible={open} transparent animationType={wide ? 'fade' : 'slide'} onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: wide ? 'center' : 'flex-end', alignItems: 'center', padding: wide ? space.xl : 0 }}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
+        <View style={{ backgroundColor: colors.surface, width: '100%', maxWidth: 640, maxHeight: '92%', borderRadius: radius.lg, borderBottomLeftRadius: wide ? radius.lg : 0, borderBottomRightRadius: wide ? radius.lg : 0 }}>
+          <Row style={{ justifyContent: 'space-between', padding: space.lg, paddingBottom: space.sm }}>
+            <H2>{title}</H2>
+            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close" hitSlop={10}><Text style={{ fontSize: 20, color: colors.textMuted }}>✕</Text></Pressable>
+          </Row>
+          <ScrollView contentContainerStyle={{ padding: space.lg, paddingTop: 0, gap: space.md }}>{children}</ScrollView>
+        </View>
+      </View>
+    </Modal>
   );
 }
 

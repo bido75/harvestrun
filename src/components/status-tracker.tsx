@@ -33,3 +33,21 @@ export function StatusTracker({ status, events }: { status: string; events: { ty
     </View>
   );
 }
+
+const SHORT = ['Confirmed', 'Harvest / Butcher', 'Ready & QR', 'In transit', 'Delivered'];
+/** Compact 5-segment progress bar for order lists. */
+export function MiniTracker({ status }: { status: string }) {
+  if (status === 'cancelled') return null;
+  const shown = (['refunded', 'disputed'].includes(status) ? 'delivered' : status === 'substitution_pending' ? 'preparing' : status) as OrderStatus;
+  const current = ORDER_STEPS.findIndex((s) => s.status === shown);
+  return (
+    <View style={{ flexDirection: 'row', gap: 4, marginTop: 4 }}>
+      {ORDER_STEPS.map((step, i) => (
+        <View key={step.status} style={{ flex: 1, gap: 2 }}>
+          <View style={{ height: 5, borderRadius: 3, backgroundColor: i <= current ? colors.primaryDark : colors.border }} />
+          <Text numberOfLines={1} style={{ fontSize: 9, color: i <= current ? colors.primaryDark : colors.textMuted, fontWeight: i === current ? '800' : '500' }}>{SHORT[i]}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}

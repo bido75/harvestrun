@@ -14,6 +14,41 @@ export const PRICING = {
 
 export type Mode = 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver';
 
+/**
+ * Live animals. A butchered animal is the animal's price plus a processing charge (base + per lb of
+ * dressed/hanging weight). The dressed weight is estimated from live weight x yield and only known
+ * after slaughter, so the per-lb part is held with the usual 15% buffer and billed on the real weight,
+ * capped at that buffer (the customer never pays more than they authorized).
+ */
+export const LIVESTOCK = {
+  PROCESSING_BASE_CENTS: 4500,
+  PROCESSING_PER_DRESSED_LB_CENTS: 150,
+  /** Paid to the gig hauler on top of the express delivery fee for live-animal transport. */
+  LIVE_HAUL_FEE_CENTS: 2500,
+  BUTCHER_LEAD_MINUTES: 24 * 60,
+  LIVE_PICKUP_LEAD_MINUTES: 90,
+} as const;
+
+export type LivestockFulfillment = 'butcher_delivery' | 'live_pickup';
+
+export function estimatedDressedLbs(liveWeightLbs: number, yieldPct: number): number {
+  return Math.round(liveWeightLbs * yieldPct * 0.1) / 10;
+}
+
+export function processingFeeCents(dressedLbs: number): number {
+  return LIVESTOCK.PROCESSING_BASE_CENTS + round(LIVESTOCK.PROCESSING_PER_DRESSED_LB_CENTS * dressedLbs);
+}
+
+/** Dressed weight that is billed: the real weight, but never more than the estimate + the hold buffer. */
+export function billableDressedLbs(finalLbs: number, estimatedLbs: number): number {
+  return Math.min(finalLbs, Math.floor(estimatedLbs * (1 + PRICING.VARIABLE_WEIGHT_HOLD_BUFFER) * 10 + 1e-9) / 10);
+}
+
+/** Price of one live animal: a flat price per head, or $/lb of live weight. */
+export function animalPriceCents(a: { price_basis: 'per_head' | 'per_lb_live'; unit_price_cents: number; price_per_lb_live_cents?: number | null; live_weight_lbs: number }): number {
+  return a.price_basis === 'per_lb_live' && a.price_per_lb_live_cents ? round(a.price_per_lb_live_cents * a.live_weight_lbs) : a.unit_price_cents;
+}
+
 const round = (n: number) => Math.round(n);
 
 export function deliveryFeeCents(mode: Mode, miles: number): number {
@@ -35,10 +70,20 @@ export interface LineInput {
   is_variable_weight: boolean;
   /** Estimated weight per unit (lbs) for variable-weight items. */
   estimated_weight_lbs: number | null;
+  /** Live animal sent to the butcher: estimated dressed weight that the processing charge is based on. */
+  processing_dressed_lbs?: number | null;
+}
+
+/** Per-lb processing part of a butchered animal, the part that varies with the real dressed weight. */
+function variableProcessingCents(line: LineInput): number {
+  return line.processing_dressed_lbs ? round(LIVESTOCK.PROCESSING_PER_DRESSED_LB_CENTS * line.processing_dressed_lbs) * line.quantity : 0;
 }
 
 /** Variable-weight lines are priced per lb on estimated weight; others per unit. */
 export function estimatedLineCents(line: LineInput): number {
+  if (line.processing_dressed_lbs) {
+    return (line.unit_price_cents + processingFeeCents(line.processing_dressed_lbs)) * line.quantity;
+  }
   if (line.is_variable_weight) {
     return round(line.unit_price_cents * (line.estimated_weight_lbs ?? 0) * line.quantity);
   }
@@ -70,13 +115,14 @@ export function quoteOrder(params: {
   miles: number;
   tip_cents: number;
   tax_cents?: number;
+  /** Live-animal pickup: the hauler's surcharge is added to the pick/handling fee the worker keeps. */
+  live_haul?: boolean;
 }): Quote {
   const subtotal = params.lines.reduce((s, l) => s + estimatedLineCents(l), 0);
   const variable = params.lines
-    .filter((l) => l.is_variable_weight)
-    .reduce((s, l) => s + estimatedLineCents(l), 0);
+    .reduce((s, l) => s + (l.is_variable_weight && !l.processing_dressed_lbs ? estimatedLineCents(l) : variableProcessingCents(l)), 0);
   const delivery = deliveryFeeCents(params.mode, params.miles);
-  const pick = pickFeeCents(params.mode);
+  const pick = pickFeeCents(params.mode) + (params.live_haul ? LIVESTOCK.LIVE_HAUL_FEE_CENTS : 0);
   const service = serviceFeeCents(subtotal);
   const tip = Math.max(0, round(params.tip_cents));
   const tax = Math.max(0, round(params.tax_cents ?? 0));

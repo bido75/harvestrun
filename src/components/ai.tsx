@@ -1,10 +1,9 @@
-// Gemma AI UI pieces: field voice copilot, pickup photo check, farm staffing advice, and the
+// Gemma AI UI pieces: field voice copilot, farm staffing advice, and the
 // admin AI console. Everything here degrades to manual/deterministic flows when no model answers.
 import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { describeToolCall, type ToolCall } from '@/domain/ai/voice-tools';
-import { downloadDeviceModel, hasNativeGemma, installedModels, removeDeviceModel, type DeviceModelName } from '@/lib/ai/native-gemma';
-import { inspectPickupPhoto, overrideDecision, type InspectionOutcome } from '@/lib/ai/vision';
+import { autoDownloadState, downloadDeviceModel, hasNativeGemma, installedModels, onAutoDownload, removeDeviceModel, type AutoDownloadState, type DeviceModelName } from '@/lib/ai/native-gemma';
 import { useVoiceCommand } from '@/lib/ai/voice';
 import { api } from '@/lib/api';
 import { money } from '@/lib/format';
@@ -92,44 +91,6 @@ export function VoiceCopilot({ role, farmId, orderId, onTemperature }: { role: '
   );
 }
 
-// --- Pickup photo check ----------------------------------------------------------------------
-export function PickupInspection({ orderId, uploadId, localUri, requiresColdChain, items }: {
-  orderId: string; uploadId: string; localUri: string; requiresColdChain: boolean; items: { name: string; category?: string }[];
-}) {
-  // Results are keyed by the photo, so a new photo starts fresh without resetting state in the effect.
-  const key = `${orderId}:${uploadId}`;
-  const [res, setRes] = useState<{ key: string; out: InspectionOutcome } | null>(null);
-  const [reason, setReason] = useState('');
-  const [overriddenKey, setOverriddenKey] = useState<string | null>(null);
-  const r = res?.key === key ? res.out : null;
-  const overridden = overriddenKey === key;
-  const { run, busy, error } = useAction();
-  useEffect(() => {
-    let live = true;
-    inspectPickupPhoto({ orderId, uploadId, localUri, requiresColdChain, items }).then((x) => live && setRes({ key, out: x }), () => live && setRes({ key, out: { decision_id: null, verdict: 'unavailable', result: null, source: 'fallback' } }));
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orderId, uploadId]);
-  if (!r) return <P small muted>🔎 Checking the photo…</P>;
-  const warn = r.result?.warnings?.length ? ` ${r.result.warnings.join('; ')}` : '';
-  if (r.verdict === 'unavailable') return <P small muted>AI photo check unavailable. The temperature and photo rules still apply.</P>;
-  if (r.verdict === 'approved') return <Notice tone="green">✓ Photo check passed{r.result?.detected_items.length ? `: ${r.result.detected_items.slice(0, 4).join(', ')}` : ''}</Notice>;
-  if (r.verdict === 'needs_review' || overridden) return <Notice tone="amber">{overridden ? 'Override recorded.' : `Photo check unsure (${Math.round((r.result?.confidence ?? 0) * 100)}%).`}{warn}</Notice>;
-  return (
-    <View style={{ gap: 6 }}>
-      <Notice>Photo check flagged this pickup.{warn} Fix it and retake the photo, or override with a reason.</Notice>
-      {r.decision_id ? (
-        <Row wrap>
-          <View style={{ flex: 1, minWidth: 200 }}><Field label="Override reason" value={reason} onChangeText={setReason} placeholder="Cooler is under the bags; label checked by hand" /></View>
-          <Button small variant="secondary" title="Override" busy={busy === 'ov'} disabled={reason.trim().length < 3}
-            onPress={async () => { const ok = await run('ov', () => overrideDecision(r.decision_id!, 'overridden', reason)); if (ok !== undefined) setOverriddenKey(key); }} />
-        </Row>
-      ) : null}
-      {error ? <Notice>{error}</Notice> : null}
-    </View>
-  );
-}
-
 // --- Farm staffing & yield advisor ---------------------------------------------------------
 type Insights = {
   source: 'model' | 'deterministic'; fallback_reason: string | null;
@@ -167,8 +128,10 @@ export function FarmInsightsCard({ farmId }: { farmId: string }) {
 // --- Admin AI console ----------------------------------------------------------------------
 type Batch = { order_ids: string[]; farm_ids: string[]; total_miles: number; total_minutes: number; max_cold_chain_transit_min: number | null; total_weight_lbs: number; vehicle_required: string; needs_cooler: boolean; hybrid_shift_id: string | null; rationale?: string };
 type Plan = { source: string; model?: string; fallback_reason?: string; batches: Batch[]; rejected: { order_ids: string[]; reason: string }[]; orders: number };
-type Review = { kind: string; facts: Record<string, unknown>; recommendation: { suggested_action: string; confidence: number; findings: string[] } | null; source: string; note: string };
-type Status = { enabled: boolean; reachable: boolean; models: Record<string, string>; available: string[]; missing?: string[]; timeout_ms: number; error?: string };
+type Review = { kind: string; facts: Record<string, unknown>; recommendation: { suggested_action: string; confidence: number; findings: string[] } | null; source: string; fallback_reason?: string | null; note: string };
+type ProviderStatus = { provider: 'local' | 'gemini'; url?: string; reachable: boolean; models: Record<string, string>; available: string[]; missing: string[]; error?: string };
+type Status = { enabled: boolean; reachable: boolean; providers?: ProviderStatus[]; models: Record<string, string>; available: string[]; missing?: string[]; timeout_ms: number; error?: string; hint?: string };
+const PROVIDER_LABEL = { local: 'Local server (Ollama)', gemini: 'Google Gemini API (hosted Gemma)' } as const;
 type Decision = { id: string; feature: string; model: string; source: string; status: string; latency_ms: number | null; human_override: string; error: string | null; created_at: string };
 
 export function AiConsole() {
@@ -182,12 +145,18 @@ export function AiConsole() {
   return (
     <View style={{ gap: 12 }}>
       <Card>
-        <H3>Gemma endpoint</H3>
-        {!status ? <Loading /> : !status.enabled ? <Notice tone="amber">AI is off (no AI_BASE_URL). Every feature runs on its deterministic fallback.</Notice> : (
-          <>
-            <Row wrap gap={6}>{status.reachable ? <Badge>Reachable</Badge> : <Badge tone="red">Unreachable</Badge>}<Badge tone="gray">timeout {status.timeout_ms} ms</Badge></Row>
-            {Object.entries(status.models).map(([role, m]) => <P key={role} small>{role}: {m} {status.available.includes(m) ? '✓' : '— not downloaded'}</P>)}
-          </>
+        <H3>Gemma providers</H3>
+        {!status ? <Loading /> : !status.enabled ? <Notice tone="amber">AI is off. Add GEMINI_API_KEY to .env (hosted Gemma) or AI_BASE_URL (local Ollama), then restart the server. Until then every feature uses its deterministic fallback.</Notice> : (
+          <View style={{ gap: 8 }}>
+            <P small muted>Tried in this order. If one fails or times out, the next one answers.</P>
+            {(status.providers ?? []).map((p, i) => (
+              <View key={p.provider} style={{ gap: 2 }}>
+                <Row wrap gap={6}><P small>{i + 1}. {PROVIDER_LABEL[p.provider]}</P>{p.reachable ? <Badge>Reachable</Badge> : <Badge tone="red">Unreachable</Badge>}</Row>
+                {p.error ? <P small muted>{p.error}</P> : null}
+                {Object.entries(p.models).map(([role, m]) => <P key={role} small muted>{role}: {m} {p.available.includes(m) ? '✓' : p.provider === 'local' ? '(not pulled)' : '(not listed for this key)'}</P>)}
+              </View>
+            ))}
+          </View>
         )}
       </Card>
       {error ? <Notice>{error}</Notice> : null}
@@ -227,7 +196,7 @@ export function AiConsole() {
                   <Row style={{ justifyContent: 'space-between' }} wrap><P small>{x.label}</P><Button small variant="secondary" title="AI review" busy={busy === x.key} onPress={() => review(x.key, x.body)} /></Row>
                   {reviews[x.key] ? (
                     <Notice tone="amber">
-                      {reviews[x.key].recommendation ? `Suggests: ${reviews[x.key].recommendation!.suggested_action.replace(/_/g, ' ')} (${Math.round(reviews[x.key].recommendation!.confidence * 100)}%). ${reviews[x.key].recommendation!.findings.join(' ')}` : 'No AI read (model off or file not an image).'}
+                      {reviews[x.key].recommendation ? `Suggests: ${reviews[x.key].recommendation!.suggested_action.replace(/_/g, ' ')} (${Math.round(reviews[x.key].recommendation!.confidence * 100)}%). ${reviews[x.key].recommendation!.findings.join(' ')}` : `No AI read${reviews[x.key].fallback_reason ? ` (${reviews[x.key].fallback_reason})` : ''}.`}
                       {` Facts: ${Object.entries(reviews[x.key].facts).filter(([, v]) => v != null).map(([k, v]) => `${k.replace(/_/g, ' ')}=${String(v)}`).join(', ')}. ${reviews[x.key].note}`}
                     </Notice>
                   ) : null}
@@ -255,18 +224,28 @@ export function DeviceAiCard() {
   const { data } = useApi<{ models: DeviceModel[] }>(hasNativeGemma() ? '/api/v1/ai/device-models' : null, 0);
   const [installed, setInstalled] = useState<string[] | null>(null);
   const [pct, setPct] = useState<Record<string, number>>({});
+  const [auto, setAuto] = useState<AutoDownloadState>(autoDownloadState());
   const { run, busy, error } = useAction();
   useEffect(() => {
     let live = true;
-    installedModels().then((m) => { if (live) setInstalled(m); }, () => {});
-    return () => { live = false; };
+    const load = async () => {
+      const m = await installedModels().catch(() => null);
+      if (live && m) setInstalled(m);
+    };
+    load().catch(() => {});
+    const off = onAutoDownload((s) => {
+      if (!live) return;
+      setAuto(s);
+      if (!s) load().catch(() => {});
+    });
+    return () => { live = false; off(); };
   }, []);
   if (!hasNativeGemma() || !data?.models.length) return null;
   const refresh = () => installedModels().then(setInstalled);
   return (
     <Card>
       <H3>📱 On-device AI</H3>
-      <P small muted>Runs photo checks and voice commands on this phone, even without signal. Download on Wi-Fi.</P>
+      <P small muted>Runs photo checks and voice commands on this phone, even without signal. The app downloads these by itself the next time you are on Wi-Fi. Until then, checks run on the HarvestRun server.</P>
       {data.models.map((m) => {
         const has = installed?.includes(m.name);
         return (
@@ -275,7 +254,9 @@ export function DeviceAiCard() {
               <P small>{m.purpose ?? m.name}</P>
               <P small muted>{m.name}{m.size ? ` · ${m.size}` : ''}</P>
             </View>
-            {has ? (
+            {auto?.name === m.name && !auto.error ? (
+              <Badge tone="gray">Downloading on Wi-Fi {auto.pct}%</Badge>
+            ) : has ? (
               <Row gap={6}>
                 <Badge>Ready</Badge>
                 <Button small variant="secondary" title="Remove" busy={busy === `rm-${m.name}`} onPress={() => run(`rm-${m.name}`, async () => { await removeDeviceModel(m.name); await refresh(); })} />
@@ -290,6 +271,7 @@ export function DeviceAiCard() {
           </Row>
         );
       })}
+      {auto?.error ? <Notice tone="amber">Automatic download of {auto.name} stopped: {auto.error}. Tap Download to retry.</Notice> : null}
       {error ? <Notice>{error}</Notice> : null}
     </Card>
   );

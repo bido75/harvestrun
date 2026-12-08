@@ -17,7 +17,7 @@ import * as shiftAction from '@/app/api/shifts/[id]/[action]+api';
 import * as webhook from '@/app/api/webhooks/stripe+api';
 import { orderSplit } from '@/domain/pricing';
 import { pool } from '@/server/db';
-import { call, IDS, JPEG, LEA, PASSWORD, SHEPHERD, sleep, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, SHEPHERD, sleep, sql } from './helpers';
 
 const T: Record<string, string> = {};
 async function login(who: string) {
@@ -192,15 +192,22 @@ describe('checkout → weigh → dispatch → pickup → delivery → payouts', 
   it('refuses a final weight that exceeds the hold, then captures the real weight and issues a QR', async () => {
     expect((await act('start-prep', o.id, T.sam)).status).toBe(200);
     const line = o.items[0];
-    const tooHeavy = await act('ready', o.id, T.sam, { weights: [{ order_item_id: line.id, final_weight_lbs: 6.5 }] });
+    const tooHeavy = await act('ready', o.id, T.sam, { ...SEAL, weights: [{ order_item_id: line.id, final_weight_lbs: 6.5 }] });
     expect(tooHeavy.status).toBe(422);
-    const ok = await act('ready', o.id, T.sam, { weights: [{ order_item_id: line.id, final_weight_lbs: 5.4 }] });
+    // The farm seals and logs: package count is required, and a cold-chain order can't go out above 40°F.
+    expect((await act('ready', o.id, T.sam, { weights: [{ order_item_id: line.id, final_weight_lbs: 5.4 }] })).status).toBe(422);
+    const warm = await act('ready', o.id, T.sam, { ...SEAL, farmer_verified_temp_f: 44, weights: [{ order_item_id: line.id, final_weight_lbs: 5.4 }] });
+    expect(warm.status).toBe(422);
+    expect(warm.json.error.message).toMatch(/40°F/);
+    const ok = await act('ready', o.id, T.sam, { ...SEAL, weights: [{ order_item_id: line.id, final_weight_lbs: 5.4 }] });
     expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     const sub = Math.round(1700 * 5.4);
     expect(ok.json.order.subtotal_cents).toBe(sub);
     expect(ok.json.captured_cents).toBe(sub + o.delivery_fee_cents + Math.round(sub * 0.06) + 500);
     expect(ok.json.captured_cents).toBeLessThanOrEqual(o.authorized_amount_cents);
-    expect(ok.json.order.pickup_qr_token).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(ok.json.order.pickup_qr_token).toMatch(/^hr1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/);
+    expect(ok.json.order.package_count).toBe(1);
+    expect(ok.json.order.farmer_verified_temp_f).toBe(36);
     o = ok.json.order;
   });
 
@@ -226,17 +233,20 @@ describe('checkout → weigh → dispatch → pickup → delivery → payouts', 
     expect((await act('start-trip', o.id, T.marcus)).status).toBe(200);
   });
 
-  it('enforces QR, ≤40°F and a cooler photo at pickup', async () => {
+  it('zero-touch pickup: signed QR, one photo, and a cross-check before transit', async () => {
     const [{ pickup_qr_token: qr }] = await sql('select pickup_qr_token from orders where id = $1', [o.id]);
-    expect((await act('pickup', o.id, T.marcus, { qr_token: 'x'.repeat(32), temperature_f: 36 })).status).toBe(422);
-    const warm = await act('pickup', o.id, T.marcus, { qr_token: qr, temperature_f: 44 });
-    expect(warm.status).toBe(422);
-    expect(warm.json.error.message).toMatch(/40/);
-    expect((await act('pickup', o.id, T.marcus, { qr_token: qr, temperature_f: 36 })).status).toBe(422); // no photo
+    expect(qr).toMatch(/^hr1\./);
+    expect((await act('pickup', o.id, T.marcus, { qr_token: 'x'.repeat(32) })).status).toBe(422);
+    expect((await act('pickup', o.id, T.marcus, { qr_token: qr })).status).toBe(422); // no photo
     const photo = await upload(T.marcus, 'cooler_pickup');
-    const ok = await act('pickup', o.id, T.marcus, { qr_token: qr, temperature_f: 36, cooler_photo_upload_id: photo });
+    const unchecked = await act('pickup', o.id, T.marcus, { qr_token: qr, cooler_photo_upload_id: photo });
+    expect(unchecked.status).toBe(422); // no AI match and no manual cross-check
+    expect(unchecked.json.error.message).toMatch(/cross-check/);
+    const ok = await act('pickup', o.id, T.marcus, { qr_token: qr, cooler_photo_upload_id: photo, manual_checks: MANUAL });
     expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     expect(ok.json.status).toBe('in_transit');
+    expect(ok.json.pickup_temperature_f).toBe(36); // the farm's sealed reading, not a courier entry
+    expect(ok.json.pickup_crosscheck).toBe('manual');
   });
 
   it('requires a drop-off photo, then books the exact split and settles payouts', async () => {

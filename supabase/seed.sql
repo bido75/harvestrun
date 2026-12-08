@@ -156,3 +156,93 @@ update worker_profiles set insurance_policy_number = 'DEMO-AUTO-0004', insurance
 update worker_profiles set insurance_policy_number = 'DEMO-AUTO-0005', insurance_expires_at = (current_date + interval '20 days')::date, insurance_status = 'approved',
        license_expires_at = (current_date + interval '2 years')::date, license_status = 'approved'
  where user_id = 'a0000000-0000-4000-8000-000000000005' and insurance_policy_number is null;
+
+-- ---------------------------------------------------------------------------
+-- Live livestock selection (0013/0014). Shepherd Farms lists individual animals by ear tag.
+-- Dressed weight ≈ live weight × yield: G-104 68 lb × 47% ≈ 32 lb, G-108 75 × 48% = 36 lb, L-202 82 × 49% ≈ 40 lb.
+-- ---------------------------------------------------------------------------
+update farms set tagline = 'Pasture-Raised Heritage Goat & Lamb · Live animals & butcher boxes'
+ where id = 'b0000000-0000-4000-8000-000000000001' and tagline = 'Livestock & Meat · Pasture-raised goat';
+update inventory_items set name = 'USDA-Inspected Goat Stew & Chop Box'
+ where id = 'c0000000-0000-4000-8000-000000000001' and name = 'Pasture-Raised Goat Meat Cuts';
+update inventory_items set name = 'Pasture-Raised Duck & Chicken Eggs (1 Dozen)', unit_price_cents = 700
+ where id = 'c0000000-0000-4000-8000-000000000005' and name = 'Pasture-Raised Eggs';
+update inventory_items set harvested_at = date_trunc('day', now()) + interval '6 hours'
+ where id in ('c0000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000004', 'c0000000-0000-4000-8000-000000000005') and harvested_at is null;
+
+insert into inventory_items (id, farm_id, name, description, emoji, category, unit, unit_price_cents, is_variable_weight, estimated_weight_lbs,
+                             requires_cold_chain, prep_lead_minutes, stock_quantity, is_available) values
+  ('c0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'Boer Cross Buckling · Tag #G-104',
+   'Weaned on pasture and browse, hand-checked daily.', '🐐', 'livestock', 'each', 25500, false, 68, false, 90, 1, true),
+  ('c0000000-0000-4000-8000-000000000011', 'b0000000-0000-4000-8000-000000000001', 'Kiko Pasture Wether · Tag #G-108',
+   'Hardy Kiko wether, grass-finished on rotational paddocks.', '🐐', 'livestock', 'each', 28000, false, 75, false, 90, 1, true),
+  ('c0000000-0000-4000-8000-000000000012', 'b0000000-0000-4000-8000-000000000001', 'Katahdin Heritage Lamb · Tag #L-202',
+   'Hair-sheep lamb: mild flavour, no wool. Raised on clover pasture.', '🐑', 'livestock', 'each', 31000, false, 82, false, 90, 1, true),
+  ('c0000000-0000-4000-8000-000000000013', 'b0000000-0000-4000-8000-000000000001', 'Boer Doeling · Tag #G-099',
+   'Reserved by Jordan Rivera for butcher & cold-chain delivery.', '🐐', 'livestock', 'each', 24000, false, 64, false, 90, 0, true)
+on conflict (id) do nothing;
+
+insert into livestock_animals (item_id, farm_id, ear_tag, species, breed, sex, age_months, live_weight_lbs, dressed_yield_pct,
+                               price_basis, slaughter_path, allows_butcher_delivery, allows_live_pickup, status) values
+  ('c0000000-0000-4000-8000-000000000010', 'b0000000-0000-4000-8000-000000000001', 'G-104', 'goat', 'Boer Cross', 'Buckling', 7, 68, 47, 'per_head', 'custom_exempt', true, true, 'available'),
+  ('c0000000-0000-4000-8000-000000000011', 'b0000000-0000-4000-8000-000000000001', 'G-108', 'goat', 'Kiko Pasture', 'Wether', 9, 75, 48, 'per_head', 'custom_exempt', true, true, 'available'),
+  ('c0000000-0000-4000-8000-000000000012', 'b0000000-0000-4000-8000-000000000001', 'L-202', 'lamb', 'Katahdin Heritage', 'Lamb', 8, 82, 49, 'per_head', 'usda_plant', true, true, 'available'),
+  ('c0000000-0000-4000-8000-000000000013', 'b0000000-0000-4000-8000-000000000001', 'G-099', 'goat', 'Boer', 'Doeling', 8, 64, 47, 'per_head', 'custom_exempt', true, true, 'available')
+on conflict (item_id) do nothing;
+
+-- Pre-loaded animal order, being butchered: enter the dressed weight in the Farmer Portal to capture and mint the QR.
+-- 64 lb × 47% = 30.1 lb dressed. Line = $240 animal + $45 + 30.1 × $1.50 processing = $330.15; 14 mi express $18.29;
+-- service 6% $19.81; tip $7 → $375.25. Hold adds 15% of the per-lb processing ($6.77) + its service fee ($0.41) = $382.43.
+insert into orders (id, customer_id, farm_id, status, mode, delivery_address, delivery_location, delivery_notes,
+                    subtotal_cents, delivery_fee_cents, service_fee_cents, tip_cents, pick_fee_cents,
+                    authorized_amount_cents, distance_miles, distance_source, eta_minutes, requires_cold_chain, total_estimated_weight_lbs,
+                    livestock_fulfillment, requires_livestock_hauler, bill_of_sale) values
+  ('d0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000001',
+   'pending', 'express_delivery', '210 Main St, Elkton, MD 21921', st_makepoint(-75.8333, 39.6068)::geography, 'Side gate code 4411',
+   33015, 1829, 1981, 700, 0, 38243, 14.0, 'estimate', 1472, true, 30.1, 'butcher_delivery', false,
+   jsonb_build_object('buyer_name', 'Jordan Rivera', 'buyer_address', '210 Main St, Elkton, MD 21921', 'farm_name', 'Shepherd Farms',
+     'ear_tags', jsonb_build_array('G-099'), 'fulfillment', 'butcher_delivery', 'accepted_at', now(),
+     'statement', 'Jordan Rivera of 210 Main St, Elkton, MD 21921 buys live animal #G-099 from Shepherd Farms and takes ownership before slaughter. The animal is processed for the owner''s own use and is not for resale.'))
+on conflict (id) do nothing;
+
+insert into order_items (id, order_id, item_id, quantity, unit_price_cents, is_variable_weight, estimated_weight_lbs, final_line_total_cents,
+                         cut_sheet, processing_fee_cents, est_dressed_weight_lbs, animal_price_cents) values
+  ('e0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000002', 'c0000000-0000-4000-8000-000000000013', 1, 24000, false, null, 33015,
+   '{"cuts": ["curry_stew_cubes", "bone_in_chops_roasts"], "keep_offal": true, "notes": "Bone-in curry cubes about 2 inches, please."}', 9015, 30.1, 24000)
+on conflict (id) do nothing;
+
+insert into payments (order_id, payer_id, provider, provider_intent_id, status, amount_authorized_cents)
+values ('d0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000001', 'ledger', 'ledger_pi_seed_goat_g099', 'requires_capture', 38243)
+on conflict do nothing;
+
+insert into order_events (order_id, type, actor_id, data)
+select 'd0000000-0000-4000-8000-000000000002', 'placed', 'a0000000-0000-4000-8000-000000000001', '{"seed": true, "livestock_fulfillment": "butcher_delivery", "ear_tags": ["G-099"]}'
+where not exists (select 1 from order_events where order_id = 'd0000000-0000-4000-8000-000000000002');
+
+-- Move it into processing once (the status guard allows pending -> preparing).
+update orders set status = 'preparing' where id = 'd0000000-0000-4000-8000-000000000002' and status = 'pending';
+insert into order_events (order_id, type, actor_id)
+select 'd0000000-0000-4000-8000-000000000002', 'preparing', 'a0000000-0000-4000-8000-000000000002'
+where not exists (select 1 from order_events where order_id = 'd0000000-0000-4000-8000-000000000002' and type = 'preparing');
+update livestock_animals set status = 'in_processing', reserved_order_id = 'd0000000-0000-4000-8000-000000000002'
+ where item_id = 'c0000000-0000-4000-8000-000000000013' and status = 'available';
+
+-- A hauler with a VIN-verified pickup truck, cooler and farm-labor approval (unlocks live-animal transport).
+insert into users (id, email, phone, full_name, email_verified_at) values
+  ('a0000000-0000-4000-8000-000000000006', 'ray@demo.harvestrun.app', '+15555550106', 'Ray Ortiz', now())
+on conflict (id) do nothing;
+insert into user_roles (user_id, role) values ('a0000000-0000-4000-8000-000000000006', 'gig_worker') on conflict do nothing;
+insert into worker_profiles (user_id, vehicle_type, vehicle_description, background_status, cooler_status, has_insulated_cooler,
+                             cooler_verified_at, labor_status, labor_safety_ack_at, farm_labor_approved, contractor_agreement_at,
+                             current_location, location_updated_at, is_online, rating, rating_count) values
+  ('a0000000-0000-4000-8000-000000000006', 'pickup_truck', '2018 Ford F-150 + 12 ft stock trailer', 'clear', 'approved', true, now() - interval '20 days',
+   'approved', now() - interval '20 days', true, now() - interval '20 days', st_makepoint(-75.82, 39.70)::geography, now(), true, 4.8, 41)
+on conflict do nothing;
+update worker_profiles set vin = '1FTEW1EP5JFA00006', vehicle_make = 'FORD', vehicle_model = 'F-150', vehicle_year = 2018,
+       vehicle_body_class = 'Pickup', vehicle_verified = true,
+       checkr_candidate_id = 'seed_candidate_ray', checkr_report_id = 'seed_report_ray', checkr_result = 'clear',
+       last_selfie_verified_at = now() - interval '2 days', insurance_policy_number = 'DEMO-AUTO-0006', insurance_expires_at = (current_date + interval '300 days')::date,
+       insurance_status = 'approved', license_expires_at = (current_date + interval '4 years')::date, license_status = 'approved'
+ where user_id = 'a0000000-0000-4000-8000-000000000006' and vin is null;
+update users set w9_status = 'submitted', w9_legal_name = full_name, w9_tax_classification = 'individual', w9_tin_last4 = '0000', w9_signed_at = now()
+ where id = 'a0000000-0000-4000-8000-000000000006' and w9_status = 'not_started';

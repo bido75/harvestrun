@@ -29,7 +29,13 @@ export async function wallet(userId: string) {
          from payout_ledger where user_id = $1 and status <> 'failed' and kind in ('delivery_fee', 'tip', 'farm_wage', 'farmer_payout', 'reversal')
           and created_at >= make_timestamptz($2, 1, 1, 0, 0, 0, 'UTC') group by 1`, [userId, year]);
     const tax = ytd.map((r) => taxSummary({ year, role: r.role, grossCents: r.gross, transactions: r.tx, w9OnFile: !!acct?.w9_status && acct.w9_status !== 'not_started' }));
-    return { ...totals, entries: rows, payouts_ready: !!acct?.stripe_payouts_enabled, provider: pay.provider(), tax };
+    // Instant-wallet split: deliveries, farm shifts and tips (all time, excluding failed transfers).
+    const by = await one<{ deliveries: number; shifts: number; tips: number }>(c,
+      `select coalesce(sum(amount_cents) filter (where kind = 'delivery_fee'), 0)::int as deliveries,
+              coalesce(sum(amount_cents) filter (where kind = 'farm_wage'), 0)::int as shifts,
+              coalesce(sum(amount_cents) filter (where kind = 'tip'), 0)::int as tips
+         from payout_ledger where user_id = $1 and status <> 'failed'`, [userId]);
+    return { ...totals, by_kind: by, entries: rows, payouts_ready: !!acct?.stripe_payouts_enabled, provider: pay.provider(), tax };
   });
 }
 

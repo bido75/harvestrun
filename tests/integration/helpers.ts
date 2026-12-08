@@ -47,3 +47,8 @@ export async function sql<T = any>(text: string, params: unknown[] = []): Promis
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** What the farm logs at "Mark Ready & Generate Pickup QR": package count and cold-storage holding temp. */
+export const SEAL = { package_count: 1, farmer_verified_temp_f: 36 };
+/** The courier's by-eye cross-check, used when no AI model answers. */
+export const MANUAL = { label: true, count: true, seal: true, cooler: true };

@@ -18,7 +18,7 @@ npx expo start                       # w = web; scan the QR with Expo Go for pho
 npm run cron                         # second terminal: watchdog every 60 s (re-dispatch, prep delays, shift escalation)
 ```
 
-Sign in as `jordan@`, `sam@`, `lea@`, `marcus@`, `ana@` or `admin@demo.harvestrun.app` with your `SEED_DEMO_PASSWORD`,
+Sign in as `jordan@`, `sam@`, `lea@`, `marcus@`, `ana@`, `ray@` (pickup truck: live-animal hauls) or `admin@demo.harvestrun.app` with your `SEED_DEMO_PASSWORD`,
 or use **Email code** (with `AUTH_DEV_CODES=1` the code is shown on screen until email is configured).
 
 On a phone, set `EXPO_PUBLIC_API_URL=http://<your PC's LAN IP>:8081` in `.env` so the app can reach the API.

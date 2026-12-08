@@ -19,7 +19,7 @@ import * as threadAction from '@/app/api/v1/threads/[id]/[action]+api';
 import { pool } from '@/server/db';
 import { env } from '@/server/env';
 import { closeThreads, escalateShifts, prepDelayAlerts, releaseStaleDrivers } from '@/server/services/watchdog';
-import { call, IDS, JPEG, LEA, PASSWORD, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, sql } from './helpers';
 
 const T: Record<string, string> = {};
 const HOME = { lat: 39.6068, lng: -75.8333 }; // Jordan's seeded drop-off
@@ -52,12 +52,12 @@ const notes = async (userId: string, kind: string, key: string, value: string) =
   (await sql('select count(*)::int n from notifications where user_id = $1 and kind = $2 and data->>$3 = $4', [userId, kind, key, value]))[0].n as number;
 const makeReady = async (id: string) => {
   expect((await act('start-prep', id, T.lea)).status).toBe(200);
-  const r = await act('ready', id, T.lea, { weights: [] });
+  const r = await act('ready', id, T.lea, { ...SEAL, weights: [] });
   expect(r.status, JSON.stringify(r.json)).toBe(200);
 };
 const pickUp = async (id: string) => {
   const [{ pickup_qr_token }] = await sql('select pickup_qr_token from orders where id = $1', [id]);
-  const r = await act('pickup', id, T.marcus, { qr_token: pickup_qr_token });
+  const r = await act('pickup', id, T.marcus, { qr_token: pickup_qr_token, cooler_photo_upload_id: await upload(T.marcus, 'cooler_pickup'), manual_checks: MANUAL });
   expect(r.status, JSON.stringify(r.json)).toBe(200);
 };
 const deliverIt = async (id: string) => {

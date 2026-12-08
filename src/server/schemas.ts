@@ -5,7 +5,7 @@ export const zEmail = z.string().trim().toLowerCase().email().max(254);
 export const zPoint = z.object({ lat: zLat, lng: zLng });
 export const zFix = z.object({ lat: zLat, lng: zLng, accuracy_m: z.number().min(0).max(5000) });
 export const zMode = z.enum(['express_delivery', 'scheduled_batch', 'hybrid_pick_deliver']);
-export const zCategory = z.enum(['meat', 'produce', 'dairy', 'eggs']);
+export const zCategory = z.enum(['meat', 'produce', 'dairy', 'eggs', 'livestock']);
 export const zRole = z.enum(['customer', 'farmer', 'gig_worker']);
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optText = (max: number) => z.string().trim().max(max).nullish();
@@ -35,13 +35,37 @@ export const item = z.object({
 });
 
 export const itemPatch = z.object({
+  harvested_now: z.boolean().optional(),
   is_available: z.boolean().optional(), stock_quantity: z.number().int().min(0).max(100000).optional(), unit_price_cents: zCents.min(1).optional(), archived: z.boolean().optional(),
 });
+
+export const zCutSheet = z.object({
+  cuts: z.array(z.enum(['curry_stew_cubes', 'bone_in_chops_roasts', 'whole_primals', 'ground'])).min(1).max(4),
+  keep_offal: z.boolean(), notes: optText(300),
+});
+
+/** A live animal listing (the herd manager's quick-add form). */
+export const animal = z.object({
+  ear_tag: z.string().trim().min(1).max(24).regex(/^[A-Za-z0-9-]+$/, 'Letters, numbers and dashes only'),
+  species: z.enum(['goat', 'lamb', 'sheep', 'cattle', 'pig', 'poultry']), breed: text(80), sex: optText(40),
+  age_months: z.number().int().min(0).max(240).nullish(), live_weight_lbs: z.number().positive().max(3000),
+  dressed_yield_pct: z.number().min(30).max(75).optional(),
+  price_basis: z.enum(['per_head', 'per_lb_live']), price_cents: zCents.min(1),
+  photo_upload_id: zId.nullish(), slaughter_path: z.enum(['custom_exempt', 'usda_plant']),
+  allows_butcher_delivery: z.boolean(), allows_live_pickup: z.boolean(), description: optText(1000),
+}).refine((a) => a.allows_butcher_delivery || a.allows_live_pickup, { message: 'Offer butchering, live pickup or both', path: ['allows_live_pickup'] });
+
+export const animalStatus = z.object({ status: z.enum(['available', 'reserved', 'in_processing']) });
 
 export const checkout = z.object({
   farm_id: zId, mode: zMode, lines: z.array(z.object({ item_id: zId, quantity: z.number().int().min(1).max(100) })).min(1).max(50),
   address_id: zId.optional(), address: z.string().trim().min(5).max(300).optional(), location: zPoint.optional(),
   delivery_notes: optText(500), tip_cents: zCents.max(50_000).default(0), batch_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  livestock: z.object({
+    fulfillment: z.enum(['butcher_delivery', 'live_pickup']),
+    bill_of_sale_accepted: z.literal(true, { message: 'Accept the bill of sale to buy a live animal' }),
+    cut_sheets: z.array(z.object({ item_id: zId }).extend(zCutSheet.shape)).max(20).default([]),
+  }).optional(),
 });
 
 export const shift = z.object({

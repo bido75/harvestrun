@@ -16,7 +16,7 @@ import * as syncRoute from '@/app/api/v1/sync+api';
 import { eventHash } from '@/domain/ai/sha256';
 import { orderSplit } from '@/domain/pricing';
 import { pool } from '@/server/db';
-import { call, IDS, JPEG, LEA, PASSWORD, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, sql } from './helpers';
 
 const T: Record<string, string> = {};
 async function login(who: string) {
@@ -75,6 +75,20 @@ describe('offline geofenced shift clock-in/out', () => {
     expect((await sql('select count(*)::int n from shift_timecards where shift_id = $1', [shiftId]))[0].n).toBe(1);
   });
 
+  it('lets only a clocked-in, Farm Labor-approved worker log harvested crates', async () => {
+    const [ok] = await sync(T.marcus, 'field-phone-9', [ev('log_harvest_crates', { crates: 5, shift_id: shiftId }, null)]);
+    expect(ok.status, ok.message).toBe('applied');
+    await sql('update worker_profiles set farm_labor_approved = false where user_id = $1', [IDS.marcus]);
+    try {
+      const [no] = await sync(T.marcus, 'field-phone-9', [ev('log_harvest_crates', { crates: 3, shift_id: shiftId }, null)]);
+      expect(no.status).toBe('rejected');
+      expect(no.message).toMatch(/Farm Labor approval/);
+    } finally {
+      await sql('update worker_profiles set farm_labor_approved = true where user_id = $1', [IDS.marcus]);
+    }
+    expect((await sql('select crates_logged from shift_timecards where shift_id = $1', [shiftId]))[0].crates_logged).toBe(5);
+  });
+
   it('replays a clock-out with the crate count and leaves the timecard for the farmer', async () => {
     const [r] = await sync(T.marcus, 'field-phone-1', [ev('clock_out', { shift_id: shiftId, ...LEA, accuracy_m: 6, crates: 14 }, null)]);
     expect(r.status, r.message).toBe('applied');
@@ -98,9 +112,9 @@ describe('end to end: order delivered offline still books the exact split', () =
     const id = o.json.id as string;
     expect((await act('claim', id, T.marcus)).status).toBe(200);
     expect((await act('start-prep', id, T.lea)).status).toBe(200);
-    expect((await act('ready', id, T.lea, { weights: [] })).status).toBe(200);
+    expect((await act('ready', id, T.lea, { ...SEAL, weights: [] })).status).toBe(200);
     const [{ pickup_qr_token }] = await sql('select pickup_qr_token from orders where id = $1', [id]);
-    const p = await act('pickup', id, T.marcus, { qr_token: pickup_qr_token });
+    const p = await act('pickup', id, T.marcus, { qr_token: pickup_qr_token, cooler_photo_upload_id: await upload(T.marcus, 'cooler_pickup'), manual_checks: MANUAL });
     expect(p.status, JSON.stringify(p.json)).toBe(200);
 
     // The photo uploads when signal returns; the queued "deliver" action replays after it.

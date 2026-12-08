@@ -1,24 +1,46 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Image, View } from 'react-native';
-import { DeviceAiCard, PickupInspection, VoiceCopilot } from '@/components/ai';
+import { Image, Pressable, Text, View } from 'react-native';
+import { DeviceAiCard, VoiceCopilot } from '@/components/ai';
 import { NotificationsCard } from '@/components/notifications';
-import { QrScanner } from '@/components/qr-scanner';
+import { ZeroTouchPickup } from '@/components/pickup';
 import { ChatPanel } from '@/components/chat';
 import { RateCard, SelfieCheck, SosButton } from '@/components/safety';
 import { Badge, Button, Card, Columns, Empty, Field, Grid, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { WalletCard } from '@/components/wallet-card';
+import { colors } from '@/constants/theme';
 import { api } from '@/lib/api';
 import { startBackgroundTrip, stopBackgroundTrip } from '@/lib/background-location';
 import { currentFix, openNavigation, takePhoto, watchFix } from '@/lib/device';
 import { MODE_LABEL, TASK_LABEL, money, timeRange } from '@/lib/format';
 import { useAction } from '@/lib/hooks';
 import { useSession } from '@/lib/session';
-import type { Order, Point, Shift } from '@/lib/types';
+import type { Order, Point, Shift, Wallet } from '@/lib/types';
 import { useApi } from '@/lib/use-api';
 
 type Gig = { id: string; status: string; mode: keyof typeof MODE_LABEL; requires_cold_chain: boolean; total_estimated_weight_lbs: number; distance_miles: number; farm_name: string; farm_address: string;
-  farm_location: Point; miles_to_farm: number | null; delivery_area: string; payout_cents: number; tip_cents: number; blocked_reason: string | null; ready_at: string | null };
+  farm_location: Point; miles_to_farm: number | null; delivery_area: string; payout_cents: number; tip_cents: number; blocked_reason: string | null; ready_at: string | null;
+  livestock_fulfillment: 'butcher_delivery' | 'live_pickup' | null; requires_livestock_hauler: boolean; ear_tags: string[] };
+
+/** Equipment the worker carries today. Each badge unlocks a kind of gig; switching one off hides those gigs. */
+type Gear = { cooler: boolean; truck: boolean; labor: boolean };
+const GEAR: { key: keyof Gear; label: string; unlocks: string }[] = [
+  { key: 'cooler', label: '❄️ Insulated Cooler + Ice Packs', unlocks: 'butchered meat & cold-chain deliveries' },
+  { key: 'truck', label: '🛻 Pickup Truck / Livestock Trailer', unlocks: 'live animal transport & bulk crates' },
+  { key: 'labor', label: '🌾 Farm Labor Approved', unlocks: 'harvesting, packing & livestock handling shifts' },
+];
+
+function cargo(g: Gig) {
+  if (g.requires_livestock_hauler) return { label: '🐐 Live Livestock Transport', tone: 'amber' as const };
+  if (g.requires_cold_chain) return { label: g.livestock_fulfillment === 'butcher_delivery' ? '🥩 Cold-Chain Meat ≤ 40°F' : '❄️ Cold-Chain ≤ 40°F', tone: 'cold' as const };
+  return { label: '🍓 Fresh Produce', tone: 'green' as const };
+}
+
+/** Gross $/hr: drive to the farm and on to the customer at ~30 mph, plus ~10 min at each handoff. */
+function perHour(g: Gig) {
+  const minutes = (((g.miles_to_farm ?? 5) + g.distance_miles) / 30) * 60 + 20;
+  return Math.round((g.payout_cents / minutes) * 60);
+}
 type Feed = { online: boolean; origin: Point | null; available: Gig[]; active: { id: string; status: string; claim_expires_at: string | null; claim_acknowledged_at: string | null; farm_name: string }[];
   recent: { id: string; order_number: number; farm_name: string; delivered_at: string; my_reviews: { target_type: string; rating: number }[] }[] };
 type Stop = { kind: 'pickup' | 'dropoff'; order_id: string; order_number: number; farm_name: string; area: string | null; perishability: number; cold_chain: boolean };
@@ -29,6 +51,14 @@ export default function WorkerApp() {
   const { me, reloadMe } = useSession();
   const [tab, setTab] = useState<'gigs' | 'routes' | 'shifts' | 'earnings'>('gigs');
   const ob = me?.onboarding.gig_worker;
+  const verified: Gear = {
+    cooler: !!ob?.profile?.has_insulated_cooler,
+    truck: ob?.profile?.vehicle_type === 'pickup_truck' && !!ob?.profile?.vehicle_verified,
+    labor: !!ob?.profile?.farm_labor_approved,
+  };
+  const [carrying, setCarrying] = useState<Partial<Gear>>({});
+  const { data: wallet } = useApi<Wallet>(ob?.complete ? '/api/wallet' : null);
+  const gear: Gear = { cooler: verified.cooler && carrying.cooler !== false, truck: verified.truck && carrying.truck !== false, labor: verified.labor && carrying.labor !== false };
   if (!ob) return <Screen><Loading /></Screen>;
   if (!ob.complete) return <Screen><Notice tone="amber">Finish vehicle, agreement, background check and payouts to start taking gigs.</Notice><Button title="Continue setup" onPress={() => router.push({ pathname: '/onboarding', params: { role: 'gig_worker' } })} /></Screen>;
   return (
@@ -40,17 +70,37 @@ export default function WorkerApp() {
           {ob.profile?.has_insulated_cooler ? <Badge tone="cold">❄️ Cooler verified</Badge> : null}
           {ob.profile?.farm_labor_approved ? <Badge>🌾 Farm Labor</Badge> : null}
           <Badge tone="amber">★ {ob.profile?.rating} ({ob.profile?.rating_count})</Badge>
+          <Badge tone={ob.profile?.is_online ? 'green' : 'gray'}>{ob.profile?.is_online ? '● Online' : '○ Offline'}</Badge>
+          {wallet ? <Badge>💰 Wallet {money(wallet.pending + wallet.settled)}</Badge> : null}
         </Row>
       </Row>
       <SelfieCheck />
       <DeviceAiCard />
       <OnlineToggle online={!!ob.profile?.is_online} onChange={reloadMe} />
-      <Segmented value={tab} onChange={setTab} options={[{ value: 'gigs', label: 'Deliveries' }, { value: 'routes', label: 'Batch routes' }, { value: 'shifts', label: 'Farm shifts' }, { value: 'earnings', label: 'Earnings' }]} />
-      {tab === 'gigs' ? <Gigs /> : null}
+      <GearBar verified={verified} gear={gear} onToggle={(k) => setCarrying({ ...carrying, [k]: !gear[k] })} />
+      <Segmented value={tab} onChange={setTab} options={[{ value: 'gigs', label: 'Delivery Gigs' }, { value: 'routes', label: 'Batch routes' }, { value: 'shifts', label: 'Farm Shifts & Hybrid Gigs' }, { value: 'earnings', label: 'Earnings' }]} />
+      {tab === 'gigs' ? <Gigs gear={gear} /> : null}
       {tab === 'routes' ? <Routes /> : null}
-      {tab === 'shifts' ? <Shifts /> : null}
+      {tab === 'shifts' ? <Shifts gear={gear} /> : null}
       {tab === 'earnings' ? <Columns left={<WalletCard />} right={<NotificationsCard />} /> : null}
     </Screen>
+  );
+}
+
+function GearBar({ verified, gear, onToggle }: { verified: Gear; gear: Gear; onToggle: (k: keyof Gear) => void }) {
+  return (
+    <Card>
+      <H3>Equipment & capability badges</H3>
+      <Row wrap>
+        {GEAR.map((g) => (
+          <Pressable key={g.key} onPress={() => verified[g.key] && onToggle(g.key)} disabled={!verified[g.key]} accessibilityRole="switch" accessibilityState={{ checked: gear[g.key], disabled: !verified[g.key] }}
+            style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: gear[g.key] ? colors.verified : colors.border, backgroundColor: gear[g.key] ? colors.primarySoft : colors.surface, opacity: verified[g.key] ? 1 : 0.55 }}>
+            <Text style={{ fontWeight: '700', fontSize: 13, color: gear[g.key] ? colors.verified : colors.textMuted }}>{gear[g.key] ? '✓ ' : verified[g.key] ? '○ ' : '🔒 '}{g.label}</Text>
+          </Pressable>
+        ))}
+      </Row>
+      <P small muted>Tap a badge to show or hide the gigs it unlocks ({GEAR.map((g) => g.unlocks).join('; ')}). Locked badges need verification in your profile.</P>
+    </Card>
   );
 }
 
@@ -70,12 +120,15 @@ function OnlineToggle({ online, onChange }: { online: boolean; onChange: () => v
 }
 
 // ---------------------------------------------------------------------------
-function Gigs() {
+function Gigs({ gear }: { gear: Gear }) {
   const [here, setHere] = useState<Point | null>(null);
   useEffect(() => { currentFix().then(setHere, () => {}); }, []);
   const { data, error } = useApi<Feed>(`/api/worker/feed${here ? `?lat=${here.lat}&lng=${here.lng}` : ''}`);
   const { run, busy, error: claimError } = useAction();
   if (!data) return error ? <Notice>{error}</Notice> : <Loading />;
+  const fits = (g: Gig) => !(g.requires_cold_chain && !gear.cooler) && !(g.requires_livestock_hauler && !gear.truck) && !(g.mode === 'hybrid_pick_deliver' && !gear.labor);
+  const shown = data.available.filter(fits);
+  const hidden = data.available.length - shown.length;
   return (
     <View style={{ gap: 12 }}>
       {data.active.map((a) => <ActiveTrip key={a.id} id={a.id} />)}
@@ -87,15 +140,19 @@ function Gigs() {
       ))}
       <H3>Available near you</H3>
       {claimError ? <Notice>{claimError}</Notice> : null}
-      {data.available.length === 0 ? <Empty>No open deliveries within 25 miles right now. You’ll get an alert when one is ready.</Empty> : (
+      {hidden ? <P small muted>{hidden} gig{hidden === 1 ? '' : 's'} hidden by your equipment badges.</P> : null}
+      {shown.length === 0 ? <Empty>No open deliveries within 25 miles right now. You’ll get an alert when one is ready.</Empty> : (
         <Grid min={300}>
-          {data.available.map((g) => (
+          {shown.map((g) => (
             <Card key={g.id} tone={g.blocked_reason ? 'alt' : g.requires_cold_chain ? 'cold' : undefined}>
               <Row style={{ justifyContent: 'space-between' }}><H3>{g.farm_name}</H3><P style={{ fontWeight: '800' }}>{money(g.payout_cents)}</P></Row>
-              <P small muted>{MODE_LABEL[g.mode]} · {g.miles_to_farm ?? '?'} mi to farm · {g.distance_miles} mi trip · to {g.delivery_area?.trim() || 'customer'}</P>
+              <P small muted>{MODE_LABEL[g.mode]} · {g.miles_to_farm ?? '?'} mi to farm · {g.distance_miles} mi to customer · to {g.delivery_area?.trim() || 'customer'}</P>
+              <P small muted>Upfront payout: delivery fee + 100% tip</P>
               <Row wrap gap={6}>
+                <Badge tone={cargo(g).tone}>{cargo(g).label}</Badge>
+                <Badge tone="green">≈ {money(perHour(g))}/hr gross</Badge>
+                {g.ear_tags?.length ? <Badge tone="gray">Tag {g.ear_tags.map((t) => `#${t}`).join(', ')}</Badge> : null}
                 {g.status === 'ready_for_pickup' ? <Badge>Ready now</Badge> : <Badge tone="gray">Being packed</Badge>}
-                {g.requires_cold_chain ? <Badge tone="cold">❄️ Cooler required</Badge> : null}
                 {g.total_estimated_weight_lbs > 40 ? <Badge tone="amber">Bulk {Math.round(g.total_estimated_weight_lbs)} lb</Badge> : null}
                 {g.tip_cents ? <Badge tone="amber">incl. {money(g.tip_cents)} tip</Badge> : null}
               </Row>
@@ -117,12 +174,8 @@ function useCountdown(iso: string | null) {
 }
 
 function ActiveTrip({ id }: { id: string }) {
-  const { data: o } = useApi<Order>(`/api/orders/${id}`);
+  const { data: o, refresh } = useApi<Order>(`/api/orders/${id}`);
   const { run, busy, error } = useAction();
-  const [qr, setQr] = useState<string | null>(null);
-  const [temp, setTemp] = useState('');
-  const [coolerPhoto, setCoolerPhoto] = useState<string | null>(null);
-  const [coolerUri, setCoolerUri] = useState<string | null>(null);
   const [dropPhoto, setDropPhoto] = useState<string | null>(null);
   const [eta, setEta] = useState<number | null>(null);
   const lease = useCountdown(o && !o.claim_acknowledged_at ? o.claim_expires_at : null);
@@ -146,14 +199,17 @@ function ActiveTrip({ id }: { id: string }) {
 
   if (!o) return <Card><Loading /></Card>;
   const post = (action: string, body: object = {}) => run(action, () => api.post(`/api/orders/${id}/${action}`, body));
-  const shoot = async (kind: 'cooler_pickup' | 'delivery_proof', set: (v: string) => void) => {
+  const shoot = async (kind: 'delivery_proof', set: (v: string) => void) => {
     const uri = await takePhoto(); if (!uri) return;
-    const up = await run(kind, () => api.upload(kind, uri)); if (up) { set(up); if (kind === 'cooler_pickup') setCoolerUri(uri); }
+    const up = await run(kind, () => api.upload(kind, uri)); if (up) set(up);
   };
   return (
     <Card tone={o.requires_cold_chain ? 'cold' : 'warn'}>
       <Row style={{ justifyContent: 'space-between' }}><H3>🚚 {o.farm_name} → {o.customer_name}</H3><Badge tone="amber">{o.status.replace(/_/g, ' ')}</Badge></Row>
       <P small>{o.items?.map((i) => `${i.emoji ?? ''} ${i.name} × ${i.quantity}`).join(', ')}</P>
+      {o.requires_livestock_hauler ? <Notice tone="amber">🐐 Live animal transport: check ear tag {(o.items ?? []).filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} when loading, secure it in the stock crate or trailer, and give water and shade on any stop.</Notice> : null}
+      {o.livestock_fulfillment === 'butcher_delivery' ? <P small muted>🥩 Butchered to order: keep the cooler ≤ 40°F the whole trip.</P> : null}
+      {!o.requires_livestock_hauler ? <P small muted>🧤 Zero-touch delivery: the farm weighs, seals and labels everything. Keep packages sealed and never open, weigh or repack food.{o.mode === 'hybrid_pick_deliver' ? ' Picking or packing happens only while you are clocked into this farm’s Pick & Deliver shift.' : ''}</P> : null}
       {lease ? <Notice tone="amber">Start driving to the farm within {lease} or the gig is offered to someone else.</Notice> : null}
       {eta != null ? <P small muted>ETA reported to the customer: ~{eta} min</P> : null}
       {error ? <Notice>{error}</Notice> : null}
@@ -168,22 +224,7 @@ function ActiveTrip({ id }: { id: string }) {
             <Button small variant="ghost" title="Can't make it" busy={busy === 'release'} onPress={() => post('release', { reason: 'Driver released the gig' })} />
           </Row>
           {o.status === 'ready_for_pickup' ? (
-            <View style={{ gap: 8 }}>
-              <H3>Pickup checks</H3>
-              {qr ? <Badge>✓ QR scanned</Badge> : <QrScanner onCode={setQr} />}
-              {o.requires_cold_chain ? <VoiceCopilot role="gig_worker" orderId={id} onTemperature={(f) => setTemp(String(f))} /> : null}
-              {o.requires_cold_chain ? (
-                <>
-                  <Field label="Cooler temperature (°F) — must be 40 or below" value={temp} onChangeText={setTemp} keyboardType="decimal-pad" />
-                  {Number(temp) > 40 ? <Notice>Above 40°F. Add ice packs and re-check before taking the food.</Notice> : null}
-                  {coolerPhoto ? <Image source={{ uri: api.fileUrl(coolerPhoto) }} style={{ width: 120, height: 90, borderRadius: 8 }} /> : null}
-                  {coolerPhoto && coolerUri ? <PickupInspection orderId={id} uploadId={coolerPhoto} localUri={coolerUri} requiresColdChain={o.requires_cold_chain} items={o.items ?? []} /> : null}
-                  <Button small variant="secondary" title={coolerPhoto ? 'Retake cooler photo' : '📷 Photo of food in cooler'} busy={busy === 'cooler_pickup'} onPress={() => shoot('cooler_pickup', setCoolerPhoto)} />
-                </>
-              ) : null}
-              <Button title="Confirm pickup" busy={busy === 'pickup'} disabled={!qr || (o.requires_cold_chain && (!temp || Number(temp) > 40 || !coolerPhoto))}
-                onPress={() => post('pickup', { qr_token: qr, temperature_f: temp ? Number(temp) : undefined, cooler_photo_upload_id: coolerPhoto ?? undefined })} />
-            </View>
+            <ZeroTouchPickup orderId={id} onDone={refresh} />
           ) : <P small muted>The farm is still packing. You’ll get an alert when it’s ready.</P>}
         </View>
       ) : (
@@ -239,11 +280,12 @@ function Routes() {
 }
 
 // ---------------------------------------------------------------------------
-function Shifts() {
+function Shifts({ gear }: { gear: Gear }) {
   const { data, error } = useApi<{ blocked_reason: string | null; open: Shift[]; mine: Shift[] }>('/api/worker/shifts');
   const { run, busy, error: actError } = useAction();
   const [crates, setCrates] = useState<Record<string, string>>({});
   if (!data) return error ? <Notice>{error}</Notice> : <Loading />;
+  const openShifts = gear.labor ? data.open.filter((s) => !(s.requires_cooler_vehicle && !gear.cooler)) : [];
   const clock = (s: Shift, dir: 'in' | 'out') => run(`${dir}${s.id}`, async () => {
     const fix = await currentFix();
     return api.post(`/api/shifts/${s.id}/clock-${dir}`, dir === 'in' ? fix : { ...fix, crates: s.pay_type === 'per_crate' ? Number(crates[s.id] ?? s.timecard?.crates_logged ?? 0) : null });
@@ -261,9 +303,11 @@ function Shifts() {
             <Button small variant="secondary" title="🧭 Navigate" onPress={() => openNavigation(s.farm_location, s.farm_name)} />
             {s.status === 'claimed' ? <Button small title="Clock in" busy={busy === `in${s.id}`} onPress={() => clock(s, 'in')} /> : null}
           </Row>
+          {s.status === 'claimed' ? <P small muted>Don’t pick, pack or touch unwrapped food until you clock in.</P> : null}
           {s.status === 'in_progress' ? (
             <>
               <P small>Clocked in {new Date(s.timecard!.clock_in_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {s.timecard!.clock_in_distance_m} m from pin</P>
+              <Notice tone="green">🧤 Food handling authorized for this shift only: gloves on, wash hands, follow the farm’s WPS and hygiene rules under the farmer’s supervision.</Notice>
               {s.pay_type === 'per_crate' ? <Field label={s.timecard?.crates_logged ? `Crates picked (${s.timecard.crates_logged} logged by voice)` : 'Crates picked'} value={crates[s.id] ?? (s.timecard?.crates_logged != null ? String(s.timecard.crates_logged) : '')} onChangeText={(v) => setCrates({ ...crates, [s.id]: v })} keyboardType="number-pad" /> : null}
               <Button small title="Clock out" busy={busy === `out${s.id}`} onPress={() => clock(s, 'out')} />
             </>
@@ -275,15 +319,17 @@ function Shifts() {
       ))}
       <H3>Open shifts</H3>
       {data.blocked_reason ? <Notice tone="amber">{data.blocked_reason}. Request it in your profile.</Notice> : null}
-      {data.open.length === 0 ? <Empty>No open shifts right now.</Empty> : (
+      {!gear.labor && data.open.length ? <P small muted>Farm Labor badge is off: on-farm shifts are hidden.</P> : null}
+      {!openShifts.length ? <Empty>No open shifts right now.</Empty> : (
         <Grid min={300}>
-          {data.open.map((s) => {
+          {openShifts.map((s) => {
             const pay = s.pay_type === 'hourly' ? s.rate_cents * s.estimated_hours : s.rate_cents * (s.estimated_crates ?? 0);
             return (
               <Card key={s.id} tone={s.blocked_reason ? 'alt' : undefined}>
                 <Row style={{ justifyContent: 'space-between' }}><H3>{s.title}</H3><P style={{ fontWeight: '800' }}>~{money(pay)}</P></Row>
                 <P small muted>{s.farm_name} · {s.miles_away ?? '?'} mi · {TASK_LABEL[s.task_type]}</P>
-                <P small>{timeRange(s.start_time, s.end_time)} · {money(s.rate_cents)}/{s.pay_type === 'hourly' ? 'hr' : 'crate'}</P>
+                <P small>{timeRange(s.start_time, s.end_time)} · {money(s.rate_cents)}/{s.pay_type === 'hourly' ? 'hr' : 'crate'} · ~{s.estimated_hours} h</P>
+                <P small muted>📍 Clock in at the farm (200 m geofence)</P>
                 <Row wrap gap={6}><Badge tone="cold">WPS cleared</Badge><Badge tone="cold">Water & shade</Badge>{s.requires_heavy_lifting ? <Badge tone="amber">Lifts 50 lb</Badge> : null}</Row>
                 {s.blocked_reason ? <P small muted>🔒 {s.blocked_reason}</P> : <Button title="Claim shift" busy={busy === s.id} onPress={() => run(s.id, () => api.post(`/api/shifts/${s.id}/claim`))} />}
               </Card>
