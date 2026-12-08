@@ -17,7 +17,8 @@ import { assertOwnUpload } from './uploads';
 import { advanceBatch } from './batches';
 import { releaseStaleDrivers } from './watchdog';
 
-const FEED_RADIUS_M = 25 * 1609.344;
+/** Hard cap on how far the gig board looks; the worker's own radius preference (5-50 mi) can only narrow it. */
+const FEED_RADIUS_M = 50 * 1609.344;
 
 export async function feed(userId: string, here?: { lat: number; lng: number }) {
   // Same rule the watchdog runs every minute; running it on read keeps the board honest between runs.
@@ -27,7 +28,12 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
     const me = await one<{ is_online: boolean; loc: { lat: number; lng: number } | null }>(c,
       `select is_online, case when current_location is null then null else ${geoJson('current_location')} end as loc from worker_profiles where user_id = $1`, [userId]);
     const origin = here ?? me?.loc ?? null;
-    const rows = await many<Record<string, unknown> & { delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; subtotal_cents: number; service_fee_cents: number; payout_commission_rate: number }>(c,
+    // Profile preferences: how far the worker will drive, and whether they want delivery gigs at all.
+    const pref = await one<{ max_dispatch_radius_miles: number; preferred_gig_types: string }>(c,
+      'select max_dispatch_radius_miles, preferred_gig_types from user_preferences where user_id = $1', [userId]);
+    const radiusM = Math.min(FEED_RADIUS_M, (pref?.max_dispatch_radius_miles ?? 25) * 1609.344);
+    const wantsDeliveries = pref?.preferred_gig_types !== 'farm_shifts';
+    const rows = !wantsDeliveries ? [] : await many<Record<string, unknown> & { delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; subtotal_cents: number; service_fee_cents: number; payout_commission_rate: number }>(c,
       `select o.id, o.status, o.mode, o.requires_cold_chain, o.total_estimated_weight_lbs, o.distance_miles, o.delivery_fee_cents, o.pick_fee_cents, o.tip_cents,
               o.subtotal_cents, o.service_fee_cents, f.payout_commission_rate, o.scheduled_window_start, o.scheduled_window_end, o.ready_at,
               split_part(o.delivery_address, ',', 2) as delivery_area, f.name as farm_name, f.address as farm_address, ${geoJson('f.location')} as farm_location,
@@ -41,7 +47,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
         where o.driver_id is null and o.batch_route_id is null and o.status in ('pending', 'preparing', 'ready_for_pickup')
           and ($2::float8 is null or st_dwithin(f.location, st_makepoint($3, $2)::geography, $4))
         order by (o.status = 'ready_for_pickup') desc, miles_to_farm nulls last, o.created_at`,
-      [userId, origin?.lat ?? null, origin?.lng ?? null, FEED_RADIUS_M]);
+      [userId, origin?.lat ?? null, origin?.lng ?? null, radiusM]);
     const mine = await many(c,
       `select o.id, o.status, o.mode, o.requires_cold_chain, o.claim_expires_at, o.claim_acknowledged_at, f.name as farm_name, o.delivery_address
          from orders o join farms f on f.id = o.farm_id where o.driver_id = $1 and o.status in ('pending', 'preparing', 'substitution_pending', 'ready_for_pickup', 'in_transit') order by o.created_at`, [userId]);
@@ -55,6 +61,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
         order by o.delivered_at desc limit 5`, [userId]);
     return {
       origin, online: !!me?.is_online, active: mine, recent,
+      radius_miles: Math.round(radiusM / 1609.344), deliveries_hidden: !wantsDeliveries,
       available: rows.map((r) => ({ ...r, payout_cents: orderSplit({ ...r, commission_rate: r.payout_commission_rate }).worker_payout_cents })),
     };
   });

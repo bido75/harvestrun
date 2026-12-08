@@ -38,12 +38,22 @@ export async function mySelfieStatus(userId: string) {
 
 export async function reviewSelfie(adminId: string, checkId: string, approve: boolean, note: string | null, ip: string) {
   return asService(async (c) => {
-    const s = await one<{ worker_id: string; status: string }>(c, 'select worker_id, status from selfie_checks where id = $1 for update', [checkId]);
+    const s = await one<{ worker_id: string; status: string; reason: string; upload_id: string }>(c, 'select worker_id, status, reason, upload_id from selfie_checks where id = $1 for update', [checkId]);
     if (!s) throw notFound('Selfie check');
     if (s.status !== 'pending') throw conflict('Already reviewed');
     await c.query('update selfie_checks set status = $2, reviewed_by = $3, reviewed_at = now(), note = $4 where id = $1',
       [checkId, approve ? 'approved' : 'rejected', adminId, note]);
-    if (approve) {
+    if (s.reason === 'avatar_change') {
+      // A cleared worker's new pass portrait. Approval swaps it in; rejection keeps the old one and doesn't take them offline.
+      if (approve) {
+        await c.query('update users set avatar_upload_id = $2, pending_avatar_upload_id = null, updated_at = now() where id = $1 and pending_avatar_upload_id = $2', [s.worker_id, s.upload_id]);
+        await c.query('update worker_profiles set last_selfie_verified_at = now() where user_id = $1', [s.worker_id]);
+        await notify(c, s.worker_id, 'compliance', 'New pass photo approved', 'Your Verified Independent Partner Pass now shows your new photo.', {});
+      } else {
+        await c.query('update users set pending_avatar_upload_id = null, updated_at = now() where id = $1 and pending_avatar_upload_id = $2', [s.worker_id, s.upload_id]);
+        await notify(c, s.worker_id, 'compliance', 'New pass photo not accepted', note ?? 'Take a clear, well-lit live selfie of your face.', {});
+      }
+    } else if (approve) {
       await c.query('update worker_profiles set next_selfie_required = false, last_selfie_verified_at = now() where user_id = $1', [s.worker_id]);
       await notify(c, s.worker_id, 'compliance', 'Selfie approved', 'You can go online again.', {});
     } else {

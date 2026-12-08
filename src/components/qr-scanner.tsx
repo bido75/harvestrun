@@ -3,8 +3,8 @@ import { useState } from 'react';
 import { Platform, View } from 'react-native';
 import { Button, Field, P } from './ui';
 
-/** Scans the farm's pickup QR with the camera; typing the code is the fallback (web, denied camera). */
-export function QrScanner({ onCode }: { onCode: (code: string) => void }) {
+/** Scans a QR with the camera (the farm's pickup QR by default); typing the code is the fallback (web, denied camera). */
+export function QrScanner({ onCode, scanLabel = '📷 Scan the farm’s QR', manualLabel = '…or enter the pickup code' }: { onCode: (code: string) => void; scanLabel?: string; manualLabel?: string }) {
   const [perm, requestPerm] = useCameraPermissions();
   const [scanning, setScanning] = useState(false);
   const [manual, setManual] = useState('');
@@ -18,14 +18,14 @@ export function QrScanner({ onCode }: { onCode: (code: string) => void }) {
         </View>
       ) : null}
       {canScan ? (
-        <Button small variant="secondary" title={scanning ? 'Stop camera' : '📷 Scan the farm’s QR'} onPress={async () => {
+        <Button small variant="secondary" title={scanning ? 'Stop camera' : scanLabel} onPress={async () => {
           if (scanning) return setScanning(false);
           const p = perm?.granted ? perm : await requestPerm();
           if (p.granted) setScanning(true);
         }} />
       ) : null}
-      {perm && !perm.granted && !perm.canAskAgain ? <P small muted>Camera access is off. Type the code shown under the farm’s QR instead.</P> : null}
-      <Field label="…or enter the pickup code" value={manual} onChangeText={setManual} autoCapitalize="none" autoCorrect={false} />
+      {perm && !perm.granted && !perm.canAskAgain ? <P small muted>Camera access is off. Type the code shown under the QR instead.</P> : null}
+      <Field label={manualLabel} value={manual} onChangeText={setManual} autoCapitalize="none" autoCorrect={false} />
       {manual.length >= 20 ? <Button small title="Use this code" onPress={() => onCode(manual.trim())} /> : null}
     </View>
   );
