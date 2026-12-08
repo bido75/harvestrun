@@ -6,9 +6,12 @@ import { deviceId, tokenStore } from './token-store';
 // Where the API lives. On web the API is served from the same origin as the page, so a relative
 // base always works. On a phone "localhost" is the phone itself, so in development we use the
 // dev server's LAN host (the one Expo Go loaded the bundle from) unless a non-local URL is set.
+// A private LAN address (10.x, 192.168.x, 172.16-31.x) counts as local: the PC's LAN IP changes
+// between networks, and on web it would make every call cross-origin and fail the CORS preflight.
+const LOCAL_HOST = /\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:|\/|$)/;
 function resolveApiBase(): string {
   const configured = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '');
-  const isLocal = !configured || /\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(configured);
+  const isLocal = !configured || LOCAL_HOST.test(configured);
   if (Platform.OS === 'web') return isLocal ? '' : configured;
   if (!isLocal) return configured;
   const hostUri = Constants.expoConfig?.hostUri ?? (Constants as any).expoGoConfig?.debuggerHost;
