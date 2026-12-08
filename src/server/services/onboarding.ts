@@ -83,6 +83,38 @@ export async function startPaymentMethodSetup(userId: string, returnPath: string
   return { mode: 'stripe' as const, url: await pay.paymentMethodSetupUrl(customer, userId, returnUrl(returnPath)) };
 }
 
+/** Stores a Stripe card as the user's default payment method (used by the webhook and by the in-app sync). */
+export async function savePaymentMethod(userId: string, pm: string) {
+  const label = await pay.describePaymentMethod(pm);
+  await asService((c) => c.query(
+    `insert into customer_profiles (user_id, default_payment_method, payment_method_label) values ($1, $2, $3)
+     on conflict (user_id) do update set default_payment_method = excluded.default_payment_method, payment_method_label = excluded.payment_method_label`,
+    [userId, pm, label]));
+}
+
+/**
+ * Pulls the card saved on Stripe into the user's profile. The checkout.session.completed webhook does
+ * the same thing, but it never arrives when the server is not reachable from Stripe (local dev without
+ * `stripe listen`, or a wrong STRIPE_WEBHOOK_SECRET), so the app calls this when the person comes back.
+ * With a session id, the card from that session is used after checking it belongs to this user;
+ * otherwise the newest card on the user's Stripe customer is used.
+ */
+export async function syncPaymentMethod(userId: string, sessionId?: string) {
+  if (pay.provider() === 'ledger') return me(userId);
+  const u = await asService((c) => one<{ stripe_customer_id: string | null }>(c, 'select stripe_customer_id from users where id = $1', [userId]));
+  const customer = u?.stripe_customer_id;
+  if (!customer) return me(userId);
+  let pm: string | null = null;
+  if (sessionId) {
+    const s = await pay.setupSessionResult(sessionId);
+    if (s.mode !== 'setup' || s.userId !== userId || s.customerId !== customer) throw forbidden('This card setup belongs to another account');
+    pm = s.paymentMethod;
+  }
+  pm ??= await pay.newestCard(customer);
+  if (pm) await savePaymentMethod(userId, pm);
+  return me(userId);
+}
+
 // ---------------------------------------------------------------------------
 // Connect Express (farmers and workers)
 // ---------------------------------------------------------------------------
