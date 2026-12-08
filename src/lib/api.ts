@@ -40,14 +40,21 @@ export const auth = {
   /** Exchange the stored refresh token for a new pair (single flight). */
   async refresh(): Promise<boolean> {
     if (refreshing) return refreshing;
+    // Never rejects: callers fire this from effects and timers, where a rejection would go unhandled.
+    // Secure storage can throw (locked keychain, corrupted keystore, storage disabled on web) and a proxy
+    // can answer 200 with a non-JSON body; both count as a failed refresh.
     refreshing = (async () => {
-      const rt = await tokenStore.get();
-      if (!rt) return false;
-      const res = await fetch(`${API_BASE}/api/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: rt }) }).catch(() => null);
-      if (!res) return !!access; // offline: keep what we have
-      if (!res.ok) { await auth.set(null); return false; }
-      await auth.set(await res.json());
-      return true;
+      try {
+        const rt = await tokenStore.get();
+        if (!rt) return false;
+        const res = await fetch(`${API_BASE}/api/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: rt }) }).catch(() => null);
+        if (!res) return !!access; // offline: keep what we have
+        if (!res.ok) { await auth.set(null); return false; }
+        await auth.set(await res.json());
+        return true;
+      } catch {
+        return false;
+      }
     })().finally(() => { refreshing = null; });
     return refreshing;
   },

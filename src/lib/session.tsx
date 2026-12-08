@@ -63,7 +63,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    auth.refresh().then((ok) => (ok ? reloadMe() : setStatus('signed_out')));
+    void auth.refresh().then((ok) => (ok ? reloadMe() : setStatus('signed_out')));
     return auth.onChange((signedIn) => { if (!signedIn) { setMe(null); setStatus('signed_out'); } });
   }, [reloadMe]);
 
