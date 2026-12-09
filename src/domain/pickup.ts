@@ -50,6 +50,17 @@ export function parseKeypadNumber(s: string | null | undefined): number {
 }
 
 /**
+ * Keeps only what a number field can hold as the farmer types. Web browsers ignore the mobile
+ * keypad hint, so letters, units or the order label could end up in the box and keep the button off.
+ */
+export function keypadInput(v: string, decimal = true): string {
+  if (!decimal) return v.replace(/\D/g, '');
+  const t = v.replace(/[^0-9.,]/g, '');
+  const i = t.search(/[.,]/);
+  return i < 0 ? t : t.slice(0, i + 1) + t.slice(i + 1).replace(/[.,]/g, '');
+}
+
+/**
  * What the farmer still has to fill in before "Mark Ready & Generate Pickup QR" can be pressed, in
  * the order the fields appear on the card. Empty when the order can be finalized. Shown under the
  * button so a greyed-out button always says why.

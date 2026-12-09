@@ -8,7 +8,7 @@ import { DeviceAiCard, FarmInsightsCard, VoiceCopilot } from '@/components/ai';
 import { AnimalPhoto, AnimalStatusBadge, CutSheetSummary, animalPriceLabel, harvestLabel } from '@/components/livestock';
 import { FULFILLMENT_LABEL, MANUAL_ANIMAL_STATUSES, ANIMAL_STATUS_LABEL, SPECIES_LABEL, ageLabel } from '@/domain/livestock';
 import { estimatedDressedLbs, LIVESTOCK } from '@/domain/pricing';
-import { finalizeBlockers, parseKeypadNumber } from '@/domain/pickup';
+import { finalizeBlockers, keypadInput, parseKeypadNumber } from '@/domain/pickup';
 import type { AnimalSpecies, AnimalStatus } from '@/domain/types';
 import { takePhoto } from '@/lib/device';
 import { NotificationsCard } from '@/components/notifications';
@@ -111,14 +111,14 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
           <CutSheetSummary sheet={i.cut_sheet} />
           {i.est_dressed_weight_lbs != null && ['pending', 'preparing'].includes(o.status) ? (
             <Field cream label={`Final dressed weight (lb) · est. ${i.est_dressed_weight_lbs} lb · processing ${money(LIVESTOCK.PROCESSING_PER_DRESSED_LB_CENTS)}/lb + ${money(LIVESTOCK.PROCESSING_BASE_CENTS)}`}
-              value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
+              value={weights[i.id] ?? ''} placeholder={`Weight in lb, e.g. ${i.est_dressed_weight_lbs}`} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: keypadInput(v) })} />
           ) : i.final_dressed_weight_lbs != null ? <P small muted>Dressed {i.final_dressed_weight_lbs} lb · processing {money(i.processing_fee_cents ?? 0)}</P> : null}
         </View>
       ) : (
         <View key={i.id}>
           <MoneyRow label={`${i.emoji ?? ''} ${i.name} × ${i.quantity}${i.is_variable_weight ? ` · est ${i.estimated_weight_lbs} lb` : ''}`} value={money(i.final_line_total_cents)} />
           {i.is_variable_weight && ['pending', 'preparing'].includes(o.status) ? (
-            <Field cream label={`Final weight (lb) · ${money(i.unit_price_cents)}/lb`} value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
+            <Field cream label={`Final weight (lb) · ${money(i.unit_price_cents)}/lb`} value={weights[i.id] ?? ''} placeholder="Weight in lb" keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: keypadInput(v) })} />
           ) : i.final_weight_lbs ? <P small muted>Weighed {i.final_weight_lbs} lb</P> : null}
           {i.substitution_status === 'proposed' ? <Badge tone="amber">Waiting for the customer (10 min)</Badge>
             : i.substitution_status === 'approved' ? <P small muted>✓ Change approved{i.substitute_name ? `: ${i.substitute_name}` : ''}</P>
@@ -131,8 +131,8 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
         <View style={{ gap: 6 }}>
           <P small muted>Seal and label every {o.requires_livestock_hauler ? 'animal (ear tag visible)' : 'package'} with {`ORD-${o.order_number ?? ''}`}{hasAnimals ? ` / ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')}` : ''}. The courier only scans and cross-checks; they never weigh or open anything.</P>
           <Row wrap>
-            <Field cream label={o.requires_livestock_hauler ? 'Animals going out' : 'Sealed packages'} value={packages} keyboardType="number-pad" onChangeText={setPackages} />
-            {o.requires_cold_chain ? <Field cream label="Holding temp (°F, must be ≤ 40)" value={holdTemp} keyboardType="decimal-pad" onChangeText={setHoldTemp} /> : null}
+            <Field cream label={o.requires_livestock_hauler ? 'Animals going out' : 'Sealed packages'} value={packages} placeholder="Number, e.g. 1" keyboardType="number-pad" onChangeText={(v) => setPackages(keypadInput(v, false))} />
+            {o.requires_cold_chain ? <Field cream label="Holding temp (°F, must be ≤ 40)" value={holdTemp} placeholder="°F, e.g. 36" keyboardType="decimal-pad" onChangeText={(v) => setHoldTemp(keypadInput(v))} /> : null}
           </Row>
           {o.requires_cold_chain && parseKeypadNumber(holdTemp) > 40 ? <Notice>Above 40°F. Chill the packages before handing them to a courier.</Notice> : null}
         </View>

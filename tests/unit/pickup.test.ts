@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseCommand } from '@/domain/ai/voice-tools';
-import { applicableChecks, checkFinalization, crossCheckPrompt, finalizeBlockers, parseKeypadNumber, crossCheckVerdict, handlingBlockReason, labelMatches, missingManualCheck, type CrossCheck, type PickupManifest } from '@/domain/pickup';
+import { applicableChecks, checkFinalization, crossCheckPrompt, finalizeBlockers, keypadInput, parseKeypadNumber, crossCheckVerdict, handlingBlockReason, labelMatches, missingManualCheck, type CrossCheck, type PickupManifest } from '@/domain/pickup';
 import { manifestHash, mintPickupToken, readPickupToken, sameToken } from '@/server/pickup-qr';
 
 const M: PickupManifest = {
@@ -33,6 +33,12 @@ describe('finalize button blockers', () => {
     ]);
     expect(finalizeBlockers({ ...base, hold_temp_f: '41' })).toEqual(['Chill to 40°F or below before pickup']);
     expect(finalizeBlockers({ ...base, live_animal: true, requires_cold_chain: false, packages: '0' })).toEqual(['Enter how many animals are going out']);
+  });
+  it('number boxes drop letters, units and labels as they are typed', () => {
+    expect(keypadInput('68 lb')).toBe('68');
+    expect(keypadInput('36.5.2')).toBe('36.52');
+    expect(keypadInput('1 / ORD-108', false)).toBe('1108');
+    expect(keypadInput('2 boxes', false)).toBe('2');
   });
   it('accepts a decimal comma and spaces from phone keypads', () => {
     expect(finalizeBlockers({ ...base, weighed: [{ label: 'x', value: ' 36,5 ' }], hold_temp_f: '38,2' })).toEqual([]);
