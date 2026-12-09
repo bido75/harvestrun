@@ -2,7 +2,7 @@ import { ChatPanel } from '@/components/chat';
 import { RateCard, ReportProblem } from '@/components/safety';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Image, View } from 'react-native';
+import { Image, Text, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { DeviceAiCard, FarmInsightsCard, VoiceCopilot } from '@/components/ai';
 import { AnimalPhoto, AnimalStatusBadge, CutSheetSummary, animalPriceLabel, harvestLabel } from '@/components/livestock';
@@ -152,6 +152,7 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
       {qr ? (
         <View style={{ alignItems: 'center', padding: 12, backgroundColor: '#fff', borderRadius: 12, gap: 6 }}>
           <QRCode value={qr} size={200} />
+          {__DEV__ ? <P small muted style={{ maxWidth: 320 }}>🧪 Dev only, pickup code to paste on the courier’s phone: <Text selectable style={{ fontFamily: 'monospace', fontSize: 11 }}>{qr}</Text></P> : null}
           <P small muted>Courier scans this at pickup and the sealed manifest fills in on their phone. Label <P small style={{ fontWeight: '800', letterSpacing: 1 }}>{`ORD-${o.order_number ?? ''}`}</P>{hasAnimals ? ` · lot ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} → ${o.customer_name}` : ''}{o.package_count ? ` · ${o.package_count} sealed` : ''}</P>
         </View>
       ) : null}

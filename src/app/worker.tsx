@@ -5,6 +5,7 @@ import { DeviceAiCard, VoiceCopilot } from '@/components/ai';
 import { NotificationsCard } from '@/components/notifications';
 import { ZeroTouchPickup } from '@/components/pickup';
 import { ChatPanel } from '@/components/chat';
+import { DevTeleport } from '@/components/dev-teleport';
 import { TierBadges } from '@/components/compliance';
 import { RateCard, ReportProblem, SelfieCheck, SosButton } from '@/components/safety';
 import { Badge, Button, Card, Columns, Empty, Field, Grid, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
@@ -13,6 +14,7 @@ import { colors } from '@/constants/theme';
 import { api } from '@/lib/api';
 import { startBackgroundTrip, stopBackgroundTrip } from '@/lib/background-location';
 import { currentFix, openNavigation, takePhoto, watchFix } from '@/lib/device';
+import { useMockLocation } from '@/lib/dev-location';
 import { MODE_LABEL, TASK_LABEL, money, timeRange } from '@/lib/format';
 import { useAction } from '@/lib/hooks';
 import { useSession } from '@/lib/session';
@@ -128,7 +130,8 @@ function OnlineToggle({ online, onChange }: { online: boolean; onChange: () => v
 // ---------------------------------------------------------------------------
 function Gigs({ gear }: { gear: Gear }) {
   const [here, setHere] = useState<Point | null>(null);
-  useEffect(() => { currentFix().then(setHere, () => {}); }, []);
+  const mock = useMockLocation(); // dev teleport: re-center the board when it changes
+  useEffect(() => { currentFix().then(setHere, () => {}); }, [mock]);
   const { data, error } = useApi<Feed>(`/api/worker/feed${here ? `?lat=${here.lat}&lng=${here.lng}` : ''}`);
   const { run, busy, error: claimError } = useAction();
   if (!data) return error ? <Notice>{error}</Notice> : <Loading />;
@@ -137,6 +140,7 @@ function Gigs({ gear }: { gear: Gear }) {
   const hidden = data.available.length - shown.length;
   return (
     <View style={{ gap: 12 }}>
+      <DevTeleport />
       {data.active.map((a) => <ActiveTrip key={a.id} id={a.id} />)}
       {data.recent.map((r) => (
         <View key={r.id} style={{ gap: 4 }}>
@@ -219,6 +223,7 @@ function ActiveTrip({ id }: { id: string }) {
       {!o.requires_livestock_hauler ? <P small muted>🧤 Zero-touch delivery: the farm weighs, seals and labels everything. Keep packages sealed and never open, weigh or repack food.{o.mode === 'hybrid_pick_deliver' ? ' Picking or packing happens only while you are clocked into this farm’s Pick & Deliver shift.' : ''}</P> : null}
       {lease ? <Notice tone="amber">Start driving to the farm within {lease} or the gig is offered to someone else.</Notice> : null}
       {eta != null ? <P small muted>ETA reported to the customer: ~{eta} min</P> : null}
+      <DevTeleport targets={[{ label: '🚜 At the farm', point: o.farm_location }, { label: '🏠 At the customer', point: o.delivery_location }]} />
       {error ? <Notice>{error}</Notice> : null}
       <Row wrap><ChatPanel orderId={id} title="Message farm or customer" /></Row>
       <SosButton orderId={id} />
@@ -306,6 +311,7 @@ function Shifts({ gear }: { gear: Gear }) {
           <Row style={{ justifyContent: 'space-between' }}><H3>{s.title} · {s.farm_name}</H3><Badge tone="amber">{s.status.replace('_', ' ')}</Badge></Row>
           <P small muted>{timeRange(s.start_time, s.end_time)} · {money(s.rate_cents)}/{s.pay_type === 'hourly' ? 'hr' : 'crate'}</P>
           <P small muted>Clock-in and out work within 200 m of the farm pin, with GPS accurate to 100 m.</P>
+          {s.status === 'claimed' || s.status === 'in_progress' ? <DevTeleport targets={[{ label: '🚜 At this farm', point: s.farm_location }]} /> : null}
           <Row wrap>
             <Button small variant="secondary" title="🧭 Navigate" onPress={() => openNavigation(s.farm_location, s.farm_name)} />
             {s.status === 'claimed' ? <Button small title="Clock in" busy={busy === `in${s.id}`} onPress={() => clock(s, 'in')} /> : null}
