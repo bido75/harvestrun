@@ -107,6 +107,35 @@ export async function setAvatar(userId: string, uploadId: string, ip: string) {
   }, userId);
 }
 
+// --- Verify the email already on the account -------------------------------------------------------
+
+/** Sends a 6-digit code to the account's current email so an unverified address can be confirmed. */
+export async function requestEmailVerify(userId: string) {
+  const out = await asService(async (c) => {
+    const u = await one<{ email: string; email_verified_at: string | null }>(c, 'select email, email_verified_at from users where id = $1', [userId]);
+    if (!u) return null;
+    if (u.email_verified_at) return 'verified' as const;
+    return { email: u.email, code: await issueCode(c, { email: u.email }, 'verify_email') };
+  });
+  if (!out) throw notFound('Account');
+  if (out === 'verified') return { sent: false, already_verified: true };
+  const sent = await sendEmail(out.email, 'Your HarvestRun verification code', `Your HarvestRun verification code is ${out.code}. It expires in 10 minutes.`);
+  return { sent: sent === 'sent', dev_code: env.devAuthCodes ? out.code : undefined };
+}
+
+export async function confirmEmailVerify(userId: string, code: string, ip: string) {
+  // A wrong code must commit its attempt counter: return a marker and throw after the transaction.
+  const ok = await asService(async (c) => {
+    const u = await one<{ email: string }>(c, 'select email from users where id = $1', [userId]);
+    if (!u || !(await consumeCode(c, { email: u.email }, 'verify_email', code))) return false;
+    await c.query('update users set email_verified_at = coalesce(email_verified_at, now()), updated_at = now() where id = $1', [userId]);
+    await audit(c, userId, 'user.email_verified', 'user', userId, {}, ip);
+    return true;
+  });
+  if (!ok) throw unauthorized('That code is wrong or expired');
+  return { ok: true };
+}
+
 // --- Email change (code sent to the new address) -----------------------------------------------------
 
 export async function requestEmailChange(userId: string, email: string) {

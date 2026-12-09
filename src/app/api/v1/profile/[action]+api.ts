@@ -13,6 +13,8 @@ const posts: Record<string, ReturnType<typeof route<any, any>>> = {
   avatar: route({ body: z.object({ upload_id: zId }) }, ({ ctx, body, ip }) => profile.setAvatar(ctx.userId, body.upload_id, ip)),
   'email-request': route({ limit: 'auth', body: z.object({ email: zEmail }) }, ({ ctx, body }) => profile.requestEmailChange(ctx.userId, body.email)),
   'email-confirm': route({ limit: 'auth', body: z.object({ code: z.string().regex(/^\d{6}$/) }) }, ({ ctx, body, ip }) => profile.confirmEmailChange(ctx.userId, body.code, ip)),
+  'email-verify-request': route({ limit: 'auth' }, ({ ctx }) => profile.requestEmailVerify(ctx.userId)),
+  'email-verify-confirm': route({ limit: 'auth', body: z.object({ code: z.string().regex(/^\d{6}$/) }) }, ({ ctx, body, ip }) => profile.confirmEmailVerify(ctx.userId, body.code, ip)),
   'phone-request': route({ limit: 'auth', body: z.object({ phone: z.string().regex(/^\+[1-9]\d{7,14}$/, 'Use international format, e.g. +15555550123') }) },
     ({ ctx, body }) => accounts.requestPhoneCode(ctx.userId, body.phone)),
   'phone-confirm': route({ limit: 'auth', body: z.object({ code: z.string().regex(/^\d{6}$/) }) }, ({ ctx, body }) => accounts.verifyPhone(ctx.userId, body.code)),

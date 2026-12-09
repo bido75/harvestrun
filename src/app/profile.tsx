@@ -144,6 +144,7 @@ function IdentityTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
           <Card>
             <H3>Email</H3>
             <Row><P>{p.user.email}</P>{p.user.email_verified_at ? <Badge>Verified</Badge> : <Badge tone="amber">Not verified</Badge>}</Row>
+            {!p.user.email_verified_at ? <VerifyCurrentEmail email={p.user.email} onDone={onDone} /> : null}
             <Field label="New email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
             <Button small variant="secondary" title="Send a code to the new email" busy={busy === 'email'} disabled={!email.includes('@')}
               onPress={() => run('email', async () => { const r = await api.post<{ dev_code?: string }>('/api/v1/profile/email-request', { email: email.trim() }); setEmailDev(r.dev_code ?? null); await onDone(); })} />
@@ -466,5 +467,28 @@ function PrivacyTab({ p }: { p: Profile }) {
         </Card>
       )}
     />
+  );
+}
+
+/** Confirms the email already on the account (no change of address). */
+function VerifyCurrentEmail({ email, onDone }: { email: string; onDone: () => Promise<void> | void }) {
+  const { run, busy, error } = useAction();
+  const [sent, setSent] = useState(false);
+  const [dev, setDev] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  return (
+    <View style={{ gap: 6 }}>
+      <Button small title={sent ? 'Send a new code' : `Send a code to ${email}`} busy={busy === 'send'}
+        onPress={() => run('send', async () => { const r = await api.post<{ dev_code?: string }>('/api/v1/profile/email-verify-request', {}); setDev(r.dev_code ?? null); setSent(true); })} />
+      {sent ? (
+        <>
+          <P small muted>Check {email} (and spam) for a 6-digit code.{dev ? ` (Dev code: ${dev})` : ''}</P>
+          <Field label="Code" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={6} />
+          <Button small title="Verify email" busy={busy === 'ok'} disabled={code.length !== 6}
+            onPress={() => run('ok', async () => { await api.post('/api/v1/profile/email-verify-confirm', { code }); setSent(false); setCode(''); await onDone(); })} />
+        </>
+      ) : null}
+      {error ? <Notice>{error}</Notice> : null}
+    </View>
   );
 }
