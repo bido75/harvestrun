@@ -1,6 +1,7 @@
 // Delivery pricing engine end to end: checkout options and peak badge, the pricing snapshot on the
 // order, and the guarantee top-up booked in the ledger with every cent accounted for.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as adminRoute from '@/app/api/admin/[view]+api';
 import * as authRoute from '@/app/api/auth/[action]+api';
 import * as onboarding from '@/app/api/onboarding/[step]+api';
 import * as orders from '@/app/api/orders+api';
@@ -11,6 +12,10 @@ import { writeOrderLedger } from '@/server/services/settlement';
 import { call, IDS, PASSWORD, sql } from './helpers';
 
 let jordan = '';
+const T: Record<string, string> = {};
+const login = async (who: string) => (await call(authRoute.POST, 'POST', '/api/auth/login', { params: { action: 'login' }, body: { email: `${who}@demo.harvestrun.app`, password: PASSWORD } })).json.access_token as string;
+const adminGet = (view: string, token: string) => call(adminRoute.GET, 'GET', `/api/admin/${view}`, { token, params: { view } });
+const adminPost = (view: string, token: string, body: unknown) => call(adminRoute.POST, 'POST', `/api/admin/${view}`, { token, params: { view }, body });
 const goatOrder = (mode: string) => ({ farm_id: IDS.shepherd, mode, lines: [{ item_id: IDS.goat, quantity: 1 }], address_id: IDS.jordanHome, tip_cents: 500 });
 
 beforeAll(async () => {
@@ -18,6 +23,7 @@ beforeAll(async () => {
   jordan = r.json.access_token;
   const pm = await call(onboarding.POST, 'POST', '/api/onboarding/payment-method', { token: jordan, params: { step: 'payment-method' }, body: { return_path: '/customer' } });
   expect(pm.status, JSON.stringify(pm.json)).toBe(200);
+  for (const who of ['admin', 'dispatch', 'support', 'compliance']) T[who] = await login(who);
 });
 afterAll(async () => {
   await sql("update pricing_zone_flags set adverse_weather = false where zone = 'default'");
@@ -89,5 +95,53 @@ describe('guarantee settlement', () => {
     const commission = Math.round(2500 * Number((await sql('select payout_commission_rate from farms where id = $1', [IDS.shepherd]))[0].payout_commission_rate));
     expect(by('platform_commission')).toBe(commission);
     expect(by('farmer_payout') + by('delivery_fee') + by('tip') + by('platform_commission') + by('platform_service_fee') + by('driver_guarantee_topup')).toBe(3707);
+  });
+});
+
+describe('admin bad-weather switch', () => {
+  const quote = () => call(quoteRoute.POST, 'POST', '/api/quote', { token: jordan, body: goatOrder('express_delivery') });
+
+  it('shows the switch, the rush window and each farm\'s live multiplier to dispatch viewers', async () => {
+    const r = await adminGet('pricing', T.support); // support agents can view dispatch
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.weather.adverse_weather).toBe(false);
+    expect(r.json.rates.weather_bonus).toBe(0.1);
+    expect(r.json.farms.some((f: any) => f.farm_id === IDS.shepherd)).toBe(true);
+    expect((await adminGet('pricing', T.compliance)).status).toBe(403); // no dispatch access
+  });
+
+  it('only Dispatch Ops / Super Admin can change it, and a reason code is required', async () => {
+    expect((await adminPost('pricing-weather', T.support, { on: true, reason_code: 'heavy_rain' })).status).toBe(403);
+    expect((await adminPost('pricing-weather', T.dispatch, { on: true, reason_code: 'not_a_reason' })).status).toBe(422);
+    expect((await adminPost('pricing-weather', T.dispatch, { on: true, reason_code: 'conditions_cleared' })).status).toBe(422);
+  });
+
+  it('turning it on surcharges on-demand quotes, is audited, and turning it off restores pricing', async () => {
+    const before = (await quote()).json;
+    const on = await adminPost('pricing-weather', T.dispatch, { on: true, hours: 6, reason_code: 'heavy_rain', note: 'NWS flood watch' });
+    expect(on.status, JSON.stringify(on.json)).toBe(200);
+    expect(on.json.weather).toMatchObject({ adverse_weather: true, note: 'NWS flood watch', updated_by_name: expect.any(String) });
+    expect(Date.parse(on.json.weather.expires_at) - Date.now()).toBeGreaterThan(5.9 * 3_600_000);
+    expect(on.json.farms.find((f: any) => f.farm_id === IDS.shepherd).breakdown.weatherBonus).toBe(0.1);
+
+    const during = (await quote()).json;
+    expect(during.pricing.breakdown.weatherBonus).toBe(0.1);
+    expect(during.pricing.is_peak).toBe(true);
+    expect(during.delivery_fee_cents).toBeGreaterThan(before.delivery_fee_cents);
+
+    const [log] = await sql("select action_type, reason_code, new_state from admin_audit_logs where target_type = 'pricing_zone' order by id desc limit 1");
+    expect(log).toMatchObject({ action_type: 'pricing.weather_on', reason_code: 'heavy_rain', new_state: { adverse_weather: true } });
+
+    const off = await adminPost('pricing-weather', T.dispatch, { on: false, reason_code: 'conditions_cleared' });
+    expect(off.status).toBe(200);
+    expect(off.json.weather.adverse_weather).toBe(false);
+    expect((await quote()).json.delivery_fee_cents).toBe(before.delivery_fee_cents);
+  });
+
+  it('an expired switch stops surcharging on its own', async () => {
+    expect((await adminPost('pricing-weather', T.admin, { on: true, hours: 1, reason_code: 'snow_ice' })).status).toBe(200);
+    await sql("update pricing_zone_flags set expires_at = now() - interval '1 minute' where zone = 'default'");
+    expect((await quote()).json.pricing.breakdown?.weatherBonus ?? 0).toBe(0);
+    expect((await adminGet('pricing', T.admin)).json.weather.adverse_weather).toBe(false);
   });
 });

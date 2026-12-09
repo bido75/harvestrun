@@ -124,6 +124,7 @@ export async function quote(userId: string, input: CheckoutInput) {
   const delivery_options = ([['express_delivery', farm.supports_express], ['scheduled_batch', farm.supports_batch], ['hybrid_pick_deliver', farm.supports_hybrid_pick]] as const)
     .filter(([, ok]) => ok)
     .map(([m]) => ({ mode: m, delivery_fee_cents: calculateCustomerDeliveryFee({ mode: m, miles: r.miles, multiplier: m === 'scheduled_batch' ? 1 : peak.multiplier }),
+      pick_fee_cents: m === 'hybrid_pick_deliver' ? PRICING.HYBRID_PICK_FEE_CENTS : 0,
       multiplier: m === 'scheduled_batch' ? 1 : peak.multiplier, is_peak: m !== 'scheduled_batch' && peak.isPeakActive }));
   const prep = Math.max(...lines.map((l) => (!l.animal ? l.item.prep_lead_minutes : fulfillment === 'butcher_delivery' ? LIVESTOCK.BUTCHER_LEAD_MINUTES : LIVESTOCK.LIVE_PICKUP_LEAD_MINUTES)));
   const processing = lines.reduce((s, l) => s + (l.animal?.est_dressed_lbs ? processingFeeCents(l.animal.est_dressed_lbs) : 0), 0);

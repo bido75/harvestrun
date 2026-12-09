@@ -24,7 +24,7 @@ type Gig = { id: string; status: string; mode: keyof typeof MODE_LABEL; requires
   livestock_fulfillment: 'butcher_delivery' | 'live_pickup' | null; requires_livestock_hauler: boolean; ear_tags: string[];
   pricing_multiplier?: number;
   /** Upfront offer: guaranteed delivery pay (incl. rush bonus) + 100% of the tip. Missing on older servers. */
-  offer?: { total_guaranteed_cents: number; delivery_pay_cents: number; rush_bonus_cents: number; tip_cents: number; est_minutes: number | null; stops: number } };
+  offer?: { total_guaranteed_cents: number; delivery_pay_cents: number; rush_bonus_cents: number; tip_cents: number; est_minutes: number | null; stops: number; has_guarantee?: boolean } };
 
 /** Equipment the worker carries today. Each badge unlocks a kind of gig; switching one off hides those gigs. */
 type Gear = { cooler: boolean; truck: boolean; labor: boolean };
@@ -160,7 +160,7 @@ function Gigs({ gear }: { gear: Gear }) {
             <Card key={g.id} tone={g.blocked_reason ? 'alt' : g.requires_cold_chain ? 'cold' : undefined}>
               <Row style={{ justifyContent: 'space-between' }}><H3>{g.farm_name}</H3><P style={{ fontWeight: '800' }}>{money(g.payout_cents)}</P></Row>
               <P small muted>{MODE_LABEL[g.mode]} · {g.miles_to_farm ?? '?'} mi to farm · {g.distance_miles} mi to customer · to {g.delivery_area?.trim() || 'customer'}</P>
-              <P small muted>Total guaranteed pay: {money(g.payout_cents - g.tip_cents)} delivery pay{g.offer?.rush_bonus_cents ? ' incl. peak pay' : ''} + {money(g.tip_cents)} tip (100% yours). Never below $18/hr.</P>
+              <P small muted>{g.offer?.has_guarantee ? 'Total guaranteed pay' : 'Upfront pay'}: {money(g.payout_cents - g.tip_cents)} delivery pay{g.offer?.rush_bonus_cents ? ' incl. peak pay' : ''} + {money(g.tip_cents)} tip (100% yours).{g.offer?.has_guarantee ? ' Never below $18/hr.' : ''}</P>
               <P small muted>{g.offer?.stops ?? 1} stop · ~{g.distance_miles} mi · ~{gigMinutes(g)} min incl. drive to farm</P>
               <Row wrap gap={6}>
                 <Badge tone={cargo(g).tone}>{cargo(g).label}</Badge>

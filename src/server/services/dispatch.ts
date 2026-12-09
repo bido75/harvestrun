@@ -72,7 +72,7 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
         const s = orderSplit({ ...r, commission_rate: r.payout_commission_rate, driver_guarantee_cents: r.driver_base_guarantee_cents });
         return { ...r, pricing_multiplier: Number(r.pricing_multiplier), payout_cents: s.worker_payout_cents,
           offer: { total_guaranteed_cents: s.worker_payout_cents, delivery_pay_cents: s.worker_delivery_cents, rush_bonus_cents: r.driver_rush_bonus_cents,
-            tip_cents: s.worker_tip_cents, est_minutes: r.est_route_minutes, stops: 1 } };
+            tip_cents: s.worker_tip_cents, est_minutes: r.est_route_minutes, stops: 1, has_guarantee: r.driver_base_guarantee_cents != null } };
       }),
     };
   });

@@ -43,7 +43,7 @@ export interface Quote {
   pricing?: { multiplier: number; is_peak: boolean; peak_window: string | null; breakdown: { scheduleBonus: number; demandBonus: number; weatherBonus: number } | null };
   delivery_options?: DeliveryOption[];
 }
-export interface DeliveryOption { mode: 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver'; delivery_fee_cents: number; multiplier: number; is_peak: boolean }
+export interface DeliveryOption { mode: 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver'; delivery_fee_cents: number; pick_fee_cents?: number; multiplier: number; is_peak: boolean }
 export interface Address { id: string; label: string; address: string; gate_notes: string | null; is_default: boolean; location: Point }
 export interface Shift {
   id: string; farm_id: string; worker_id: string | null; title: string; description: string | null; task_type: 'harvest' | 'packing' | 'livestock_prep' | 'hybrid_pick_deliver';

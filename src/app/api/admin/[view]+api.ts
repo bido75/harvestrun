@@ -6,6 +6,7 @@ import { route, z, zId } from '@/server/http';
 import * as admin from '@/server/services/admin';
 import * as console_ from '@/server/services/admin-console';
 import { optimizeBatches } from '@/server/services/batches';
+import * as pricing from '@/server/services/delivery-pricing';
 import { runComplianceWatchdog } from '@/server/services/compliance-watchdog';
 import { runWatchdog } from '@/server/services/watchdog';
 import * as incidents from '@/server/services/incidents';
@@ -24,7 +25,7 @@ const assessment = z.object({
 
 /**
  * GET /api/admin/:view. Every view is RBAC-gated by admin sub-role (super_admin, compliance_officer, dispatch_ops, support_agent).
- *   me | team | queues | live | users?q= | audit | farms?filter= | farm?id= | workers?status= | worker?id= | gear | dispatch
+ *   me | team | queues | live | users?q= | audit | farms?filter= | farm?id= | workers?status= | worker?id= | gear | dispatch | pricing
  *   disputes?status= | dispute?id= | claim-packet?id= | finance?days=
  */
 const views: Record<string, ReturnType<typeof route<any, any>>> = {
@@ -43,6 +44,7 @@ const views: Record<string, ReturnType<typeof route<any, any>>> = {
   worker: route({ admin: 'workers.screen', query: z.object({ id: zId }) }, ({ query }) => console_.workerDetail(query.id)),
   gear: route({ admin: 'workers.gear' }, () => console_.gearQueue()),
   dispatch: route({ admin: 'dispatch.view' }, () => console_.dispatchBoard()),
+  pricing: route({ admin: 'dispatch.view' }, () => pricing.pricingStatus()),
   disputes: route({ admin: 'disputes.view', query: z.object({ status: z.enum(['open', 'closed', 'all']).default('open') }) }, ({ query }) => console_.disputeList(query.status)),
   dispute: route({ admin: 'disputes.view', query: z.object({ id: zId }) }, ({ query }) => console_.disputeDetail(query.id)),
   'claim-packet': route({ admin: 'disputes.resolve', query: z.object({ id: zId }) }, ({ ctx, query, ip }) => console_.claimPacket(ctx.userId, query.id, ip)),
@@ -122,6 +124,8 @@ const actions: Record<string, ReturnType<typeof route<any, any>>> = {
     ({ ctx, body, ip }) => incidents.setAutoSuspendPolicy(ctx.userId, body.on, body, ip)),
   incident: route({ admin: 'safety.respond', body: z.object({ incident_id: zId, action: z.enum(['acknowledge', 'resolve']), note: z.string().max(1000).nullish() }) },
     ({ ctx, body, ip }) => console_.respondIncident(ctx.userId, body.incident_id, body.action, body.note ?? null, ip)),
+  'pricing-weather': route({ admin: 'dispatch.override', body: z.object({ on: z.boolean(), hours: z.number().int().min(1).max(72).nullish(), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => pricing.setAdverseWeather(ctx.userId, body, ip)),
   'optimize-batches': route({ admin: 'dispatch.override', body: z.object({ replan: z.boolean().default(false) }) }, ({ ctx, body }) => optimizeBatches(ctx.userId, body)),
   'run-watchdog': route({ admin: 'dispatch.override' }, async () => (await runWatchdog()) ?? { skipped: 'another run is in progress' }),
 
