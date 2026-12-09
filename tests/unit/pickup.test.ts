@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseCommand } from '@/domain/ai/voice-tools';
-import { applicableChecks, checkFinalization, crossCheckPrompt, crossCheckVerdict, handlingBlockReason, labelMatches, missingManualCheck, type CrossCheck, type PickupManifest } from '@/domain/pickup';
+import { applicableChecks, checkFinalization, crossCheckPrompt, finalizeBlockers, parseKeypadNumber, crossCheckVerdict, handlingBlockReason, labelMatches, missingManualCheck, type CrossCheck, type PickupManifest } from '@/domain/pickup';
 import { manifestHash, mintPickupToken, readPickupToken, sameToken } from '@/server/pickup-qr';
 
 const M: PickupManifest = {
@@ -19,6 +19,25 @@ describe('farm finalization', () => {
     expect(checkFinalization({ requires_cold_chain: true, live_animal: false, package_count: 2, farmer_verified_temp_f: 40 })).toBeNull();
     expect(checkFinalization({ requires_cold_chain: false, live_animal: true, package_count: 0, farmer_verified_temp_f: null })).toMatch(/animals/);
     expect(checkFinalization({ requires_cold_chain: false, live_animal: false, package_count: 3, farmer_verified_temp_f: null })).toBeNull();
+  });
+});
+
+describe('finalize button blockers', () => {
+  const base = { live_animal: false, requires_cold_chain: true, weighed: [{ label: 'Tag #G-108', value: '36' }], packages: '2', hold_temp_f: '36' };
+  it('is empty once everything is filled in', () => {
+    expect(finalizeBlockers(base)).toEqual([]);
+  });
+  it('names each missing field so a greyed-out button explains itself', () => {
+    expect(finalizeBlockers({ ...base, weighed: [{ label: 'Tag #G-108', value: '' }], packages: '', hold_temp_f: '' })).toEqual([
+      'Enter the final weight for Tag #G-108', 'Enter how many sealed packages are going out', 'Log the cold-storage holding temperature (°F)',
+    ]);
+    expect(finalizeBlockers({ ...base, hold_temp_f: '41' })).toEqual(['Chill to 40°F or below before pickup']);
+    expect(finalizeBlockers({ ...base, live_animal: true, requires_cold_chain: false, packages: '0' })).toEqual(['Enter how many animals are going out']);
+  });
+  it('accepts a decimal comma and spaces from phone keypads', () => {
+    expect(finalizeBlockers({ ...base, weighed: [{ label: 'x', value: ' 36,5 ' }], hold_temp_f: '38,2' })).toEqual([]);
+    expect(parseKeypadNumber('36,5')).toBe(36.5);
+    expect(parseKeypadNumber('')).toBeNaN();
   });
 });
 

@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { Image, View } from 'react-native';
 import { CUT_OPTIONS } from '@/domain/livestock';
-import { applicableChecks, type CheckKey, type ManualChecks, type PickupManifest } from '@/domain/pickup';
+import { applicableChecks, parseKeypadNumber, type CheckKey, type ManualChecks, type PickupManifest } from '@/domain/pickup';
 import { autoDownloadState, hasNativeGemma, installedModels, onAutoDownload, DEVICE_MODELS, type AutoDownloadState } from '@/lib/ai/native-gemma';
 import { crossCheckPickupPhoto, overrideDecision, type CrossCheckOutcome } from '@/lib/ai/vision';
 import { api } from '@/lib/api';
@@ -92,6 +92,7 @@ export function ZeroTouchPickup({ orderId, onDone }: { orderId: string; onDone: 
   const [manual, setManual] = useState<ManualChecks>({});
   const [reason, setReason] = useState('');
   const [overridden, setOverridden] = useState<string | null>(null);
+  const [legacyTemp, setLegacyTemp] = useState('');
 
   const onCode = async (code: string) => {
     setError(null);
@@ -129,7 +130,11 @@ export function ZeroTouchPickup({ orderId, onDone }: { orderId: string; onDone: 
   const isOverridden = !!r && overridden === photo?.id;
   const needManual = !!r && (r.verdict === 'unavailable' || r.verdict === 'unsure' || (r.verdict === 'mismatch' && isOverridden));
   const manualDone = applicableChecks(m).every((c) => manual[c.key] === true);
-  const canGo = !!photo && !!r && (r.verdict === 'match' || (needManual && manualDone));
+  // Orders made ready before farms logged a holding temp carry none; the server takes one cooler reading from the courier for those only.
+  const needTemp = m.requires_cold_chain && m.farmer_verified_temp_f == null;
+  const tempF = parseKeypadNumber(legacyTemp);
+  const tempOk = !needTemp || (!Number.isNaN(tempF) && tempF <= m.max_temp_f);
+  const canGo = !!photo && !!r && tempOk && (r.verdict === 'match' || (needManual && manualDone));
 
   const shoot = async () => {
     const uri = await takePhoto(); if (!uri) return;
@@ -137,7 +142,7 @@ export function ZeroTouchPickup({ orderId, onDone }: { orderId: string; onDone: 
     if (id) { setPhoto({ id, uri }); setManual({}); setReason(''); }
   };
   const confirm = async () => {
-    const done = await run('pickup', () => api.post(`/api/orders/${orderId}/pickup`, { qr_token: qr, cooler_photo_upload_id: photo!.id, manual_checks: needManual ? manual : undefined }));
+    const done = await run('pickup', () => api.post(`/api/orders/${orderId}/pickup`, { qr_token: qr, cooler_photo_upload_id: photo!.id, manual_checks: needManual ? manual : undefined, temperature_f: needTemp ? tempF : undefined }));
     if (done) onDone();
   };
 
@@ -182,6 +187,13 @@ export function ZeroTouchPickup({ orderId, onDone }: { orderId: string; onDone: 
         </Card>
       ) : null}
 
+      {needTemp ? (
+        <Card tone="warn">
+          <P small>This order was sealed before the farm logged a holding temperature. Read the cooler thermometer once (it must be {m.max_temp_f}°F or below).</P>
+          <Field label="Cooler temperature (°F)" value={legacyTemp} onChangeText={setLegacyTemp} keyboardType="decimal-pad" />
+          {!Number.isNaN(tempF) && tempF > m.max_temp_f ? <Notice>Above {m.max_temp_f}°F. Ask the farm to chill the packages before you leave.</Notice> : null}
+        </Card>
+      ) : null}
       {error ? <Notice>{error}</Notice> : null}
       <Button title="Confirm Match & Start Transit" busy={busy === 'pickup'} disabled={!canGo} onPress={confirm} />
     </View>
