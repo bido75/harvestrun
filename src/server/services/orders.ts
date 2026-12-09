@@ -1,7 +1,9 @@
 // Customer checkout and the farmer side of an order: quote, place (one transaction with an
 // authorized manual-capture hold), prep, weigh + capture + QR, dispatch, cancel/refund.
-import { quoteOrder, estimatedLineCents, finalLineCents, serviceFeeCents, billableDressedLbs, estimatedDressedLbs, processingFeeCents, LIVESTOCK, PRICING, type LivestockFulfillment, type Mode } from '@/domain/pricing';
+import { quoteOrder, orderSplit, estimatedLineCents, finalLineCents, serviceFeeCents, billableDressedLbs, estimatedDressedLbs, processingFeeCents, LIVESTOCK, PRICING, type LivestockFulfillment, type Mode } from '@/domain/pricing';
 import { billOfSaleStatement, type CutSheet } from '@/domain/livestock';
+import { calculateDriverGuaranteedPayout, calculateCustomerDeliveryFee, singleDeliveryMinutes } from '@/domain/delivery-pricing';
+import { peakFor } from './delivery-pricing';
 import { cancellationFee } from '@/domain/cancellation';
 import { MAX_COLD_CHAIN_TEMP_F } from '@/domain/guardrails';
 import { checkFinalization, orderLabel, type PickupManifest } from '@/domain/pickup';
@@ -103,12 +105,26 @@ export async function quote(userId: string, input: CheckoutInput) {
   const priced = lines.map((l) => ({ unit_price_cents: l.item.unit_price_cents, quantity: l.quantity, is_variable_weight: l.item.is_variable_weight && !l.animal,
     estimated_weight_lbs: l.animal ? null : l.item.estimated_weight_lbs, processing_dressed_lbs: l.animal?.est_dressed_lbs ?? null }));
   const live_haul = fulfillment === 'live_pickup';
-  const pre = quoteOrder({ lines: priced, mode: input.mode, miles: r.miles, tip_cents: input.tip_cents, live_haul });
+  // On-demand delivery carries the zone's peak multiplier; Neighborhood Batch never surges.
+  const peak = await peakFor(farm.location);
+  const onDemand = input.mode !== 'scheduled_batch';
+  const multiplier = onDemand ? peak.multiplier : 1;
+  const pre = quoteOrder({ lines: priced, mode: input.mode, miles: r.miles, tip_cents: input.tip_cents, live_haul, multiplier });
   const tax = await calculateTax({
     lines: lines.map((l, i) => ({ reference: l.item.id, amount_cents: estimatedLineCents(priced[i]) })),
     shipping_cents: pre.delivery_fee_cents + pre.pick_fee_cents, address: dest.address,
   });
-  const q = quoteOrder({ lines: priced, mode: input.mode, miles: r.miles, tip_cents: input.tip_cents, tax_cents: tax.tax_cents, live_haul });
+  const q = quoteOrder({ lines: priced, mode: input.mode, miles: r.miles, tip_cents: input.tip_cents, tax_cents: tax.tax_cents, live_haul, multiplier });
+  // Driver's guaranteed floor for this order on its own. A batch order's guarantee is replaced by its
+  // share of the route guarantee once the loop is planned.
+  const est_route_minutes = singleDeliveryMinutes(r.minutes);
+  const driver = calculateDriverGuaranteedPayout({ mode: input.mode, estMinutes: est_route_minutes, totalMiles: r.miles, stopsCount: 1,
+    isPeakActive: onDemand && peak.isPeakActive, tipsCents: q.tip_cents });
+  // Side-by-side prices for every fulfillment mode the farm offers (the UI hides the ones a cart can't use).
+  const delivery_options = ([['express_delivery', farm.supports_express], ['scheduled_batch', farm.supports_batch], ['hybrid_pick_deliver', farm.supports_hybrid_pick]] as const)
+    .filter(([, ok]) => ok)
+    .map(([m]) => ({ mode: m, delivery_fee_cents: calculateCustomerDeliveryFee({ mode: m, miles: r.miles, multiplier: m === 'scheduled_batch' ? 1 : peak.multiplier }),
+      multiplier: m === 'scheduled_batch' ? 1 : peak.multiplier, is_peak: m !== 'scheduled_batch' && peak.isPeakActive }));
   const prep = Math.max(...lines.map((l) => (!l.animal ? l.item.prep_lead_minutes : fulfillment === 'butcher_delivery' ? LIVESTOCK.BUTCHER_LEAD_MINUTES : LIVESTOCK.LIVE_PICKUP_LEAD_MINUTES)));
   const processing = lines.reduce((s, l) => s + (l.animal?.est_dressed_lbs ? processingFeeCents(l.animal.est_dressed_lbs) : 0), 0);
   return { ...q, tax_source: tax.source, distance_miles: r.miles, distance_source: r.source, eta_minutes: prep + r.minutes,
@@ -116,6 +132,9 @@ export async function quote(userId: string, input: CheckoutInput) {
     requires_cold_chain: lines.some((l) => (l.animal ? fulfillment === 'butcher_delivery' : l.item.requires_cold_chain)),
     total_estimated_weight_lbs: lines.reduce((s, l) => s + (l.animal ? (l.animal.est_dressed_lbs ?? l.animal.live_weight_lbs) : (l.item.estimated_weight_lbs ?? 1) * l.quantity), 0),
     livestock_fulfillment: fulfillment, requires_livestock_hauler: live_haul, processing_fee_cents: processing, haul_fee_cents: live_haul ? LIVESTOCK.LIVE_HAUL_FEE_CENTS : 0,
+    pricing: { multiplier, is_peak: onDemand && peak.isPeakActive, peak_window: onDemand ? peak.window : null, breakdown: onDemand ? peak.breakdown : null },
+    delivery_options,
+    driver_guarantee: { base_guarantee_cents: driver.baseGuaranteeCents, rush_bonus_cents: driver.rushBonusCents, est_route_minutes },
     farm, dest, lines };
 }
 
@@ -165,11 +184,14 @@ export async function placeOrder(userId: string, input: CheckoutInput, idempoten
         c,
         `insert into orders (customer_id, farm_id, mode, delivery_address, delivery_location, delivery_notes, scheduled_window_start, scheduled_window_end,
             subtotal_cents, delivery_fee_cents, pick_fee_cents, service_fee_cents, tip_cents, tax_cents, tax_source, authorized_amount_cents, distance_miles, distance_source, eta_minutes,
-            requires_cold_chain, total_estimated_weight_lbs, idempotency_key, livestock_fulfillment, requires_livestock_hauler, bill_of_sale)
-         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) returning id`,
+            requires_cold_chain, total_estimated_weight_lbs, idempotency_key, livestock_fulfillment, requires_livestock_hauler, bill_of_sale,
+            pricing_multiplier, pricing_breakdown, driver_base_guarantee_cents, driver_rush_bonus_cents, est_route_minutes)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30) returning id`,
         [userId, q.farm.id, input.mode, q.dest.address, point(q.dest.lng, q.dest.lat), input.delivery_notes ?? null, window?.start ?? null, window?.end ?? null,
          q.subtotal_cents, q.delivery_fee_cents, q.pick_fee_cents, q.service_fee_cents, q.tip_cents, q.tax_cents, q.tax_source, q.authorized_amount_cents, q.distance_miles, q.distance_source,
-         q.eta_minutes, q.requires_cold_chain, q.total_estimated_weight_lbs, idempotencyKey, q.livestock_fulfillment, q.requires_livestock_hauler, billOfSale ? JSON.stringify(billOfSale) : null],
+         q.eta_minutes, q.requires_cold_chain, q.total_estimated_weight_lbs, idempotencyKey, q.livestock_fulfillment, q.requires_livestock_hauler, billOfSale ? JSON.stringify(billOfSale) : null,
+         q.pricing.multiplier, q.pricing.breakdown ? JSON.stringify({ ...q.pricing.breakdown, window: q.pricing.peak_window }) : null,
+         q.driver_guarantee.base_guarantee_cents, q.driver_guarantee.rush_bonus_cents, q.driver_guarantee.est_route_minutes],
       );
       for (const l of q.lines) {
         if (l.animal) {
@@ -279,7 +301,8 @@ export async function listFarmOrders(userId: string, filter: { farm_id?: string;
 async function lockFarmOrder(c: Db, userId: string, orderId: string) {
   const o = await one<{ id: string; status: string; customer_id: string; driver_id: string | null; owner_id: string; farm_name: string; payout_commission_rate: number;
     mode: Mode; delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; tax_cents: number; tax_source: string; delivery_address: string; authorized_amount_cents: number; captured_amount_cents: number | null;
-    subtotal_cents: number; service_fee_cents: number; requires_cold_chain: boolean; total_estimated_weight_lbs: number; requires_livestock_hauler: boolean; farm_location: { lat: number; lng: number } }>(
+    subtotal_cents: number; service_fee_cents: number; requires_cold_chain: boolean; total_estimated_weight_lbs: number; requires_livestock_hauler: boolean; farm_location: { lat: number; lng: number };
+    driver_base_guarantee_cents: number | null; batch_guarantee_share_cents: number | null; batch_route_id: string | null }>(
     c,
     `select o.*, f.owner_id, f.name as farm_name, f.payout_commission_rate, ${geoJson('f.location')} as farm_location
        from orders o join farms f on f.id = o.farm_id where o.id = $1 for update of o`,
@@ -411,7 +434,7 @@ export async function finalizeAndReady(userId: string, orderId: string, weights:
            and st_dwithin(w.current_location, (select location from farms f join orders o on o.farm_id = f.id where o.id = $1), $2)
            and app.worker_block_reason(w.user_id, $3, $4, $5) is null and app.livestock_block_reason(w.user_id, $6) is null`,
         [orderId, DISPATCH_RADIUS_MILES * 1609.344, o.requires_cold_chain, o.total_estimated_weight_lbs, o.mode, o.requires_livestock_hauler]);
-      await notifyMany(c, nearby.map((n) => n.user_id), 'order_ready', 'New delivery gig', `${o.farm_name} · ${((o.delivery_fee_cents + o.pick_fee_cents + o.tip_cents) / 100).toFixed(2)} USD`, { order_id: orderId });
+      await notifyMany(c, nearby.map((n) => n.user_id), 'order_ready', 'New delivery gig', `${o.farm_name} · ${((orderSplit({ ...o, commission_rate: o.payout_commission_rate, driver_guarantee_cents: (o.batch_route_id ? o.batch_guarantee_share_cents : null) ?? o.driver_base_guarantee_cents }).worker_payout_cents) / 100).toFixed(2)} USD guaranteed`, { order_id: orderId });
     } else {
       await notify(c, o.driver_id, 'order_ready', 'Pickup is ready', o.farm_name, { order_id: orderId });
     }

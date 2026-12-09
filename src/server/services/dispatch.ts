@@ -36,8 +36,10 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
       'select max_dispatch_radius_miles, preferred_gig_types from user_preferences where user_id = $1', [userId]);
     const radiusM = Math.min(FEED_RADIUS_M, (pref?.max_dispatch_radius_miles ?? 25) * 1609.344);
     const wantsDeliveries = pref?.preferred_gig_types !== 'farm_shifts';
-    const rows = !wantsDeliveries ? [] : await many<Record<string, unknown> & { delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; subtotal_cents: number; service_fee_cents: number; payout_commission_rate: number }>(c,
+    const rows = !wantsDeliveries ? [] : await many<Record<string, unknown> & { delivery_fee_cents: number; pick_fee_cents: number; tip_cents: number; subtotal_cents: number; service_fee_cents: number; payout_commission_rate: number;
+      driver_base_guarantee_cents: number | null; driver_rush_bonus_cents: number; est_route_minutes: number | null; pricing_multiplier: string | number }>(c,
       `select o.id, o.status, o.mode, o.requires_cold_chain, o.total_estimated_weight_lbs, o.distance_miles, o.delivery_fee_cents, o.pick_fee_cents, o.tip_cents,
+              o.driver_base_guarantee_cents, o.driver_rush_bonus_cents, o.est_route_minutes, o.pricing_multiplier,
               o.subtotal_cents, o.service_fee_cents, f.payout_commission_rate, o.scheduled_window_start, o.scheduled_window_end, o.ready_at,
               split_part(o.delivery_address, ',', 2) as delivery_area, f.name as farm_name, f.address as farm_address, ${geoJson('f.location')} as farm_location,
               case when $2::float8 is null then null else round((st_distance(f.location, st_makepoint($3, $2)::geography) / 1609.344)::numeric, 1) end as miles_to_farm,
@@ -65,7 +67,13 @@ export async function feed(userId: string, here?: { lat: number; lng: number }) 
     return {
       origin, online: !!me?.is_online, active: mine, recent,
       radius_miles: Math.round(radiusM / 1609.344), deliveries_hidden: !wantsDeliveries,
-      available: rows.map((r) => ({ ...r, payout_cents: orderSplit({ ...r, commission_rate: r.payout_commission_rate }).worker_payout_cents })),
+      // Upfront offer: the full guaranteed pay (delivery pay incl. any floor top-up and rush bonus, + 100% of the tip).
+      available: rows.map((r) => {
+        const s = orderSplit({ ...r, commission_rate: r.payout_commission_rate, driver_guarantee_cents: r.driver_base_guarantee_cents });
+        return { ...r, pricing_multiplier: Number(r.pricing_multiplier), payout_cents: s.worker_payout_cents,
+          offer: { total_guaranteed_cents: s.worker_payout_cents, delivery_pay_cents: s.worker_delivery_cents, rush_bonus_cents: r.driver_rush_bonus_cents,
+            tip_cents: s.worker_tip_cents, est_minutes: r.est_route_minutes, stops: 1 } };
+      }),
     };
   });
 }

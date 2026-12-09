@@ -41,18 +41,22 @@ async function entry(c: Db, e: { user_id: string | null; kind: string; amount: n
 
 export async function writeOrderLedger(c: Db, orderId: string) {
   const o = await one<{ subtotal_cents: number; delivery_fee_cents: number; pick_fee_cents: number; service_fee_cents: number; tip_cents: number;
-    captured_amount_cents: number; payout_commission_rate: number; owner_id: string; driver_id: string; provider: 'stripe' | 'ledger' }>(
+    captured_amount_cents: number; payout_commission_rate: number; owner_id: string; driver_id: string; provider: 'stripe' | 'ledger';
+    driver_base_guarantee_cents: number | null; batch_guarantee_share_cents: number | null; batch_route_id: string | null }>(
     c,
     `select o.*, f.payout_commission_rate, f.owner_id, p.provider from orders o join farms f on f.id = o.farm_id
        join payments p on p.order_id = o.id where o.id = $1`,
     [orderId],
   );
-  const s = orderSplit({ ...o!, commission_rate: o!.payout_commission_rate });
+  // Guarantee snapshotted at checkout, or the order's share of its batch route's guarantee.
+  const s = orderSplit({ ...o!, commission_rate: o!.payout_commission_rate, driver_guarantee_cents: (o!.batch_route_id ? o!.batch_guarantee_share_cents : null) ?? o!.driver_base_guarantee_cents });
   const net = platformNetForOrder({ ...o!, commission_rate: o!.payout_commission_rate, charged_cents: o!.captured_amount_cents });
   await entry(c, { user_id: o!.owner_id, kind: 'farmer_payout', amount: s.farmer_payout_cents, order_id: orderId, provider: o!.provider });
   await entry(c, { user_id: o!.driver_id, kind: 'delivery_fee', amount: s.worker_delivery_cents, order_id: orderId, provider: o!.provider });
   await entry(c, { user_id: o!.driver_id, kind: 'tip', amount: s.worker_tip_cents, order_id: orderId, provider: o!.provider });
-  await entry(c, { user_id: null, kind: 'platform_commission', amount: s.platform_revenue_cents - o!.service_fee_cents, order_id: orderId, provider: 'internal' });
+  await entry(c, { user_id: null, kind: 'platform_commission', amount: s.platform_revenue_cents + s.driver_guarantee_topup_cents - o!.service_fee_cents, order_id: orderId, provider: 'internal' });
+  // The platform pays what lifts the driver to the guaranteed floor (already inside the driver's delivery_fee row).
+  await entry(c, { user_id: null, kind: 'driver_guarantee_topup', amount: -s.driver_guarantee_topup_cents, order_id: orderId, provider: 'internal' });
   await entry(c, { user_id: null, kind: 'platform_service_fee', amount: o!.service_fee_cents, order_id: orderId, provider: 'internal' });
   await entry(c, { user_id: null, kind: 'sales_tax', amount: s.sales_tax_cents, order_id: orderId, provider: 'internal' });
   await entry(c, { user_id: null, kind: 'stripe_fee', amount: -net.stripe_fee, order_id: orderId, provider: 'internal' });

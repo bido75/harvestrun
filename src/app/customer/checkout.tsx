@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
+import { DeliveryOptions } from '@/components/delivery-options';
 import { CutSheetSummary } from '@/components/livestock';
 import { Badge, Button, Card, Chip, Columns, Divider, Field, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen } from '@/components/ui';
 import { FULFILLMENT_LABEL } from '@/domain/livestock';
@@ -97,8 +98,11 @@ export default function Checkout() {
       </Card>
       <Card>
         <H3>Delivery</H3>
-        <Row wrap>{modes.map((m) => <Chip key={m} label={MODE_LABEL[m]} on={mode === m} onPress={() => setMode(m)} />)}</Row>
-        <P small muted>{livestock?.fulfillment === 'live_pickup' ? 'Express livestock haul: $4.99 + $0.95 per road mile plus the hauler fee.' : mode === 'express_delivery' ? '$4.99 + $0.95 per road mile, delivered as soon as it is packed.' : mode === 'scheduled_batch' ? 'Flat $4.99, delivered with neighbors between 4 and 7 PM.' : 'A gig farm hand picks your order fresh, then delivers it ($6 pick fee + express delivery).'}</P>
+        <DeliveryOptions modes={modes} options={quote?.delivery_options} value={mode} onChange={setMode}
+          note={livestock?.fulfillment === 'live_pickup' ? 'Express livestock haul: $8.99 + $0.95 per road mile plus the hauler fee.' : null} />
+        {quote?.pricing?.is_peak && mode !== 'scheduled_batch' ? (
+          <P small muted>It is busy right now{quote.pricing.peak_window ? ` (${quote.pricing.peak_window.toLowerCase()})` : ''}, so on-demand delivery is {quote.pricing.multiplier.toFixed(2)}x. The extra helps bring more drivers online. Neighborhood Batch is never surge-priced.</P>
+        ) : null}
       </Card>
       <Card>
         <H3>Tip your driver</H3>
@@ -114,7 +118,7 @@ export default function Checkout() {
         <View style={{ gap: 4 }}>
           <MoneyRow label={quote.livestock_fulfillment ? 'Live animal / produce subtotal' : 'Subtotal (estimated)'} value={money(quote.subtotal_cents - quote.processing_fee_cents)} />
           {quote.processing_fee_cents ? <MoneyRow label="Butcher processing (est. dressed weight)" value={money(quote.processing_fee_cents)} /> : null}
-          <MoneyRow label={`Delivery · ${quote.distance_miles} mi`} value={money(quote.delivery_fee_cents)} />
+          <MoneyRow label={`Delivery · ${quote.distance_miles} mi${quote.pricing?.is_peak && mode !== 'scheduled_batch' ? ` · peak ${quote.pricing.multiplier.toFixed(2)}x` : ''}`} value={money(quote.delivery_fee_cents)} />
           {quote.pick_fee_cents ? <MoneyRow label={quote.requires_livestock_hauler ? 'Livestock hauler fee' : 'Pick fee'} value={money(quote.pick_fee_cents)} /> : null}
           <MoneyRow label="Service fee (6%)" value={money(quote.service_fee_cents)} />
           <MoneyRow label="Driver tip" value={money(quote.tip_cents)} />

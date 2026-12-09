@@ -115,14 +115,14 @@ export function FulfillmentSheet({ item, buyerName, initial, lockedFulfillment, 
             <MoneyRow label="Animal" value={money(item.unit_price_cents)} />
             <MoneyRow label={`Butcher processing (est. ${a.est_dressed_weight_lbs} lb × ${money(LIVESTOCK.PROCESSING_PER_DRESSED_LB_CENTS)} + ${money(LIVESTOCK.PROCESSING_BASE_CENTS)})`} value={money(fee)} />
             <MoneyRow label="Weight hold buffer (released if unused)" value={money(buffer)} muted />
-            <P small muted>Delivery: Express cold-chain $4.99 + $0.95/mi, or Scheduled neighborhood batch $4.99 flat. You choose at checkout.</P>
+            <P small muted>Delivery: Express cold-chain from $8.99 + $0.95/mi, or Scheduled neighborhood batch from $6.99. You choose at checkout.</P>
           </Card>
         </View>
       ) : (
         <Card tone="alt">
           <MoneyRow label="Animal" value={money(item.unit_price_cents)} />
           <MoneyRow label="Livestock hauler fee" value={money(LIVESTOCK.LIVE_HAUL_FEE_CENTS)} />
-          <P small muted>Plus express delivery ($4.99 + $0.95/mi). The hauler needs a VIN-verified pickup truck with a stock crate or trailer.</P>
+          <P small muted>Plus express delivery (from $8.99 + $0.95/mi). The hauler needs a VIN-verified pickup truck with a stock crate or trailer.</P>
         </Card>
       )}
 

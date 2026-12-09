@@ -21,7 +21,10 @@ import { useApi } from '@/lib/use-api';
 
 type Gig = { id: string; status: string; mode: keyof typeof MODE_LABEL; requires_cold_chain: boolean; total_estimated_weight_lbs: number; distance_miles: number; farm_name: string; farm_address: string;
   farm_location: Point; miles_to_farm: number | null; delivery_area: string; payout_cents: number; tip_cents: number; blocked_reason: string | null; ready_at: string | null;
-  livestock_fulfillment: 'butcher_delivery' | 'live_pickup' | null; requires_livestock_hauler: boolean; ear_tags: string[] };
+  livestock_fulfillment: 'butcher_delivery' | 'live_pickup' | null; requires_livestock_hauler: boolean; ear_tags: string[];
+  pricing_multiplier?: number;
+  /** Upfront offer: guaranteed delivery pay (incl. rush bonus) + 100% of the tip. Missing on older servers. */
+  offer?: { total_guaranteed_cents: number; delivery_pay_cents: number; rush_bonus_cents: number; tip_cents: number; est_minutes: number | null; stops: number } };
 
 /** Equipment the worker carries today. Each badge unlocks a kind of gig; switching one off hides those gigs. */
 type Gear = { cooler: boolean; truck: boolean; labor: boolean };
@@ -38,15 +41,18 @@ function cargo(g: Gig) {
 }
 
 /** Gross $/hr: drive to the farm and on to the customer at ~30 mph, plus ~10 min at each handoff. */
+function gigMinutes(g: Gig) {
+  return Math.round((((g.miles_to_farm ?? 5) + g.distance_miles) / 30) * 60 + 20);
+}
 function perHour(g: Gig) {
-  const minutes = (((g.miles_to_farm ?? 5) + g.distance_miles) / 30) * 60 + 20;
-  return Math.round((g.payout_cents / minutes) * 60);
+  return Math.round((g.payout_cents / gigMinutes(g)) * 60);
 }
 type Feed = { online: boolean; origin: Point | null; available: Gig[]; active: { id: string; status: string; claim_expires_at: string | null; claim_acknowledged_at: string | null; farm_name: string }[];
   recent: { id: string; order_number: number; farm_name: string; delivered_at: string; my_reviews: { target_type: string; rating: number }[] }[] };
 type Stop = { kind: 'pickup' | 'dropoff'; order_id: string; order_number: number; farm_name: string; area: string | null; perishability: number; cold_chain: boolean };
 type Route = { id: string; status: string; optimized_stops: Stop[]; order_ids: string[]; total_miles: number; total_minutes: number; max_cold_chain_transit_min: number | null;
-  total_payout_cents: number; total_weight_lbs: number; vehicle_required: string; needs_cooler: boolean; scheduled_window_start: string | null; scheduled_window_end: string | null; blocked_reason?: string | null };
+  total_payout_cents: number; total_weight_lbs: number; vehicle_required: string; needs_cooler: boolean; scheduled_window_start: string | null; scheduled_window_end: string | null; blocked_reason?: string | null;
+  driver_base_guarantee_cents?: number; driver_rush_bonus_cents?: number; driver_tip_cents?: number };
 
 export default function WorkerApp() {
   const { me, reloadMe } = useSession();
@@ -154,7 +160,8 @@ function Gigs({ gear }: { gear: Gear }) {
             <Card key={g.id} tone={g.blocked_reason ? 'alt' : g.requires_cold_chain ? 'cold' : undefined}>
               <Row style={{ justifyContent: 'space-between' }}><H3>{g.farm_name}</H3><P style={{ fontWeight: '800' }}>{money(g.payout_cents)}</P></Row>
               <P small muted>{MODE_LABEL[g.mode]} · {g.miles_to_farm ?? '?'} mi to farm · {g.distance_miles} mi to customer · to {g.delivery_area?.trim() || 'customer'}</P>
-              <P small muted>Upfront payout: delivery fee + 100% tip</P>
+              <P small muted>Total guaranteed pay: {money(g.payout_cents - g.tip_cents)} delivery pay{g.offer?.rush_bonus_cents ? ' incl. peak pay' : ''} + {money(g.tip_cents)} tip (100% yours). Never below $18/hr.</P>
+              <P small muted>{g.offer?.stops ?? 1} stop · ~{g.distance_miles} mi · ~{gigMinutes(g)} min incl. drive to farm</P>
               <Row wrap gap={6}>
                 <Badge tone={cargo(g).tone}>{cargo(g).label}</Badge>
                 <Badge tone="green">≈ {money(perHour(g))}/hr gross</Badge>
@@ -162,6 +169,7 @@ function Gigs({ gear }: { gear: Gear }) {
                 {g.status === 'ready_for_pickup' ? <Badge>Ready now</Badge> : <Badge tone="gray">Being packed</Badge>}
                 {g.total_estimated_weight_lbs > 40 ? <Badge tone="amber">Bulk {Math.round(g.total_estimated_weight_lbs)} lb</Badge> : null}
                 {g.tip_cents ? <Badge tone="amber">incl. {money(g.tip_cents)} tip</Badge> : null}
+                {g.offer?.rush_bonus_cents || (g.pricing_multiplier ?? 1) > 1 ? <Badge tone="amber">⚡ Peak pay · optional</Badge> : null}
               </Row>
               {g.blocked_reason ? <P small muted>🔒 {g.blocked_reason}</P> : <Button title="Claim" busy={busy === g.id} onPress={() => run(g.id, () => api.post(`/api/orders/${g.id}/claim`))} />}
             </Card>
@@ -256,6 +264,8 @@ function RouteCard({ r, onClaim, busy }: { r: Route; onClaim?: () => void; busy?
       <Row style={{ justifyContent: 'space-between' }}><H3>{r.order_ids.length}-stop route</H3><P style={{ fontWeight: '800' }}>{money(r.total_payout_cents)}</P></Row>
       <P small muted>{r.total_miles} mi · ~{r.total_minutes} min · {Math.round(r.total_weight_lbs)} lb · {r.vehicle_required.replace('_', ' ')} or bigger
         {r.scheduled_window_start && r.scheduled_window_end ? ` · ${timeRange(r.scheduled_window_start, r.scheduled_window_end)}` : ''}</P>
+      <P small muted>Total guaranteed pay: {money(r.total_payout_cents - (r.driver_tip_cents ?? 0))} base{r.driver_rush_bonus_cents ? ` (incl. ${money(r.driver_rush_bonus_cents)} rush bonus)` : ''} + {money(r.driver_tip_cents ?? 0)} tips (100% yours). Never below $18/hr for the route time.</P>
+      {r.total_minutes > 0 ? <Badge tone="green">≈ {money(Math.round((r.total_payout_cents / r.total_minutes) * 60))}/hr gross</Badge> : null}
       {r.max_cold_chain_transit_min != null ? <Badge tone="cold">❄️ Longest cold-chain leg {r.max_cold_chain_transit_min} min (limit 90)</Badge> : null}
       <View style={{ gap: 2 }}>
         {r.optimized_stops.map((s, i) => (

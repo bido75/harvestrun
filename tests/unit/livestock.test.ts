@@ -14,18 +14,19 @@ describe('live animal pricing', () => {
     expect(animalPriceCents({ price_basis: 'per_lb_live', unit_price_cents: 0, price_per_lb_live_cents: 385, live_weight_lbs: 80 })).toBe(30800);
   });
 
-  it('matches the seeded G-099 butcher order to the cent', () => {
+  // The seeded G-099 order was placed at the old $4.99 express base (its fees are snapshotted); priced today it is $4.00 more.
+  it('prices the G-099 butcher order to the cent at the current express rate', () => {
     const q = quoteOrder({ lines: [{ unit_price_cents: 24000, quantity: 1, is_variable_weight: false, estimated_weight_lbs: null, processing_dressed_lbs: 30.1 }], mode: 'express_delivery', miles: 14, tip_cents: 700 });
     expect(q.subtotal_cents).toBe(33015);
-    expect(q.total_cents).toBe(37525);
-    expect(q.authorized_amount_cents).toBe(38243);
+    expect(q.total_cents).toBe(37525 + 400);
+    expect(q.authorized_amount_cents).toBe(38243 + 400);
   });
 
   it('never bills more processing than the hold covers', () => {
     for (const est of [12.3, 30.1, 32, 36.7, 40.2, 251.9]) {
       const q = quoteOrder({ lines: [{ unit_price_cents: 20000, quantity: 1, is_variable_weight: false, estimated_weight_lbs: null, processing_dressed_lbs: est }], mode: 'scheduled_batch', miles: 0, tip_cents: 0 });
       const worst = 20000 + processingFeeCents(billableDressedLbs(est * 3, est));
-      const charged = worst + 499 + Math.round(worst * 0.06);
+      const charged = worst + q.delivery_fee_cents + Math.round(worst * 0.06);
       expect(charged).toBeLessThanOrEqual(q.authorized_amount_cents);
     }
     expect(billableDressedLbs(30, 32)).toBe(30);

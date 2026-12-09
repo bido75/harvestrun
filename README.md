@@ -85,8 +85,12 @@ Handled: `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`,
   and stay pending until the recipient finishes Connect onboarding. Platform rows include card fees (2.9% + 30¢),
   a 1.2% insurance reserve on orders and $0.65/hr occupational accident cover on shifts, matching the unit-economics sheet.
 
-Pricing: express `$4.99 + $0.95/mi`, batch `$4.99` (4–7 PM), Pick & Deliver express + `$6` pick fee, service fee 6%,
-commission 10%, labor markup 15%, tips 100% to the worker.
+Pricing (`src/domain/delivery-pricing.ts`): express `($8.99 + $0.95/mi) x peak multiplier` (1.00-1.50x: +0.15 peak window,
++0.10-0.25 when open gigs outnumber online drivers, +0.10 adverse weather via `pricing_zone_flags`), Neighborhood Batch
+`$6.99 + $0.25/mi` of the order's route share (4–7 PM, never surge-priced), Pick & Deliver express + `$6` pick fee, service fee 6%,
+commission 10%, labor markup 15%. Drivers are guaranteed `max($18/hr x active time, $0.65/mi [+ $1.25/stop on batches])`
++ `$3` rush bonus at peak, never less than the delivery fees, plus 100% of tips; the platform pays any top-up.
+Each order snapshots its multiplier and guarantee, so later rate changes never move an existing order.
 
 ## Layout
 ```
