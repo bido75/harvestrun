@@ -142,9 +142,14 @@ export function errorResponse(e: unknown, meta: { requestId: string; request: Re
 /** Admin console RBAC: needs the 'admin' role, a sub-role that grants the permission, and (for sensitive actions) a fresh step-up. */
 export async function authorizeAdmin(ctx: AuthContext, permission: AdminPermission, stepUp?: boolean): Promise<AdminInfo> {
   if (!ctx.roles.has('admin')) throw new HttpError(403, 'This needs a HarvestRun admin account', 'forbidden');
-  const row = await asService((c) => one<{ sub_roles: string[]; step_up_at: Date | null }>(c,
+  const row = await asService((c) => one<{ sub_roles: string[]; step_up_at: Date | null; two_step_on: boolean }>(c,
     `select coalesce((select array_agg(sub_role order by sub_role) from admin_roles where user_id = $1), '{}') as sub_roles,
-            (select step_up_at from sessions where id = $2) as step_up_at`, [ctx.userId, ctx.sessionId]));
+            (select step_up_at from sessions where id = $2) as step_up_at,
+            coalesce((select totp_enabled_at is not null from users where id = $1), false) as two_step_on`, [ctx.userId, ctx.sessionId]));
+  // Every admin action needs two-step sign-in switched on: a stolen password alone can't reach the console.
+  if (!row?.two_step_on) {
+    throw new HttpError(403, 'Turn on two-step sign-in in your profile before using admin tools', 'two_step_required', { permission });
+  }
   const subRoles = row?.sub_roles ?? [];
   const permissions = permissionsFor(subRoles);
   if (!permissions.has(permission)) {

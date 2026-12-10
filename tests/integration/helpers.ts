@@ -68,3 +68,24 @@ export async function makeTierReady(ids: string[], state = 'MD') {
                gps_permission_granted = true, contractor_agreement_at = coalesce(contractor_agreement_at, now())
              where user_id = any($1::uuid[])`, [ids]);
 }
+
+/**
+ * Turns two-step sign-in on for an account through the real enrolment API, so admin tools (which now need it)
+ * can be used. Safe to call repeatedly; the session token stays valid.
+ */
+export async function enableTwoStep(token: string) {
+  const { hotp, base32Decode, totpStep } = await import('@/domain/totp');
+  const authRoute = await import('@/app/api/auth/[action]+api');
+  const enrol = await call(authRoute.POST, 'POST', '/api/auth/mfa-enroll', { token, params: { action: 'mfa-enroll' } });
+  if (enrol.status === 409) return; // already on from an earlier test file in this run
+  if (enrol.status !== 200) throw new Error(`two-step enrolment failed: ${JSON.stringify(enrol.json)}`);
+  const code = hotp(base32Decode(enrol.json.secret as string), totpStep(Date.now()));
+  const done = await call(authRoute.POST, 'POST', '/api/auth/mfa-confirm', { token, params: { action: 'mfa-confirm' }, body: { code } });
+  if (done.status !== 200) throw new Error(`two-step confirm failed: ${JSON.stringify(done.json)}`);
+}
+
+/** Clears two-step for every admin account so the next test file starts from plain password sign-in. */
+export async function resetTwoStep() {
+  await sql(`update users set totp_enabled_at = null, totp_secret_enc = null, totp_last_step = null
+             where id in (select user_id from user_roles where role = 'admin')`);
+}

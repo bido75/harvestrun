@@ -9,7 +9,7 @@ import * as quoteRoute from '@/app/api/quote+api';
 import { calculateCustomerDeliveryFee } from '@/domain/delivery-pricing';
 import { asService, pool } from '@/server/db';
 import { writeOrderLedger } from '@/server/services/settlement';
-import { call, IDS, PASSWORD, sql } from './helpers';
+import { call, IDS, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 let jordan = '';
 const T: Record<string, string> = {};
@@ -18,12 +18,14 @@ const adminGet = (view: string, token: string) => call(adminRoute.GET, 'GET', `/
 const adminPost = (view: string, token: string, body: unknown) => call(adminRoute.POST, 'POST', `/api/admin/${view}`, { token, params: { view }, body });
 const goatOrder = (mode: string) => ({ farm_id: IDS.shepherd, mode, lines: [{ item_id: IDS.goat, quantity: 1 }], address_id: IDS.jordanHome, tip_cents: 500 });
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   const r = await call(authRoute.POST, 'POST', '/api/auth/login', { params: { action: 'login' }, body: { email: 'jordan@demo.harvestrun.app', password: PASSWORD } });
   jordan = r.json.access_token;
   const pm = await call(onboarding.POST, 'POST', '/api/onboarding/payment-method', { token: jordan, params: { step: 'payment-method' }, body: { return_path: '/customer' } });
   expect(pm.status, JSON.stringify(pm.json)).toBe(200);
   for (const who of ['admin', 'dispatch', 'support', 'compliance']) T[who] = await login(who);
+  for (const who of ['admin', 'dispatch', 'support', 'compliance']) await enableTwoStep(T[who] = await login(who));
 });
 afterAll(async () => {
   await sql("update pricing_zone_flags set adverse_weather = false where zone = 'default'");

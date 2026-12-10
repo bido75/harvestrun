@@ -1,6 +1,8 @@
 // Two-step sign-in settings: turn on with an authenticator app (secret shown once, then a code confirms
 // it), or turn off with a current code. Talks to /api/auth/mfa-* (see src/server/services/mfa.ts).
 import { useState } from 'react';
+import { View } from 'react-native';
+import QRCode from 'react-native-qrcode-svg';
 import { Badge, Button, Card, Field, H3, Notice, P, Row } from '@/components/ui';
 import { api } from '@/lib/api';
 
@@ -34,9 +36,9 @@ export function TwoStepCard({ on, onDone }: { on: boolean; onDone: () => Promise
 
       {!on && secret ? (
         <>
-          <P small>Add this key to your authenticator app (Google Authenticator, 1Password, Authy or similar), then type the 6-digit code it shows.</P>
-          <P small muted>Key: {secret}</P>
-          <P small muted>Or paste this link into the app: {uri}</P>
+          <P small>Scan this code with your authenticator app (Google Authenticator, 1Password, Authy or similar), then type the 6-digit code it shows.</P>
+          {uri ? <View style={{ alignSelf: 'center', padding: 12, backgroundColor: '#fff', borderRadius: 8 }}><QRCode value={uri} size={160} /></View> : null}
+          <P small muted>Cannot scan it? Type this key into the app instead: {secret}</P>
           <Field label="6-digit code" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={6} />
           <Button small title="Turn on" busy={busy} disabled={code.length !== 6}
             onPress={() => run(async () => {

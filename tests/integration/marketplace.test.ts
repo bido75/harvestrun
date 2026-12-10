@@ -17,7 +17,7 @@ import * as shiftAction from '@/app/api/shifts/[id]/[action]+api';
 import * as webhook from '@/app/api/webhooks/stripe+api';
 import { orderSplit } from '@/domain/pricing';
 import { pool } from '@/server/db';
-import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, SHEPHERD, sleep, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, SHEPHERD, sleep, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const T: Record<string, string> = {};
 async function login(who: string) {
@@ -42,8 +42,10 @@ async function placeGoatOrder(token = T.jordan, qty = 1) {
 const act = (action: string, id: string, token: string, body?: unknown, headers?: Record<string, string>) =>
   call(orderAction.POST, 'POST', `/api/orders/${id}/${action}`, { token, params: { id, action }, body: body ?? {}, headers });
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   for (const who of ['jordan', 'sam', 'lea', 'marcus', 'ana', 'admin']) T[who] = (await login(who)).access_token;
+  await enableTwoStep(T.admin);
   // Customer payment method (ledger mode marks the account as having one).
   const pm = await call(onboarding.POST, 'POST', '/api/onboarding/payment-method', { token: T.jordan, params: { step: 'payment-method' }, body: { return_path: '/customer' } });
   expect(pm.status, JSON.stringify(pm.json)).toBe(200);

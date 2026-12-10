@@ -12,7 +12,7 @@ import { evaluateWorkerPerformance } from '@/server/services/incidents';
 import { deactivationBlockers } from '@/server/services/profile';
 import { userHasLitigationHold } from '@/server/services/retention';
 import { evaluateWorkerTierStatus } from '@/server/services/worker-gates';
-import { call, PASSWORD, sql } from './helpers';
+import { call, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const U = {
   customer: 'd1000000-0000-4000-8000-0000000000a1', driver: 'd1000000-0000-4000-8000-0000000000a2', farmer: 'd1000000-0000-4000-8000-0000000000a3',
@@ -41,6 +41,7 @@ async function deliveredOrder(n: number, driver: string) {
   end $$`);
 }
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   const hash = await hashPassword(PASSWORD);
   const people = [[U.customer, 'inc-customer', 'Cara Customer', 'customer'], [U.driver, 'inc-driver', 'Dev Driver', 'gig_worker'], [U.farmer, 'inc-farmer', 'Fay Farmer', 'farmer'],
@@ -54,6 +55,7 @@ beforeAll(async () => {
              values ($1, $2, 'Incident Test Farm', 'SRID=4326;POINT(-75.9 39.7)', '1 Farm Rd, Elkton, MD 21921', now(), now(), 'approved', 'MD')`, [FARM, U.farmer]);
   for (let n = 1; n <= 6; n++) await deliveredOrder(n, n === 1 ? U.driver : U.rated);
   T.admin = await login('admin@demo.harvestrun.app');
+  await enableTwoStep(T.admin);
   T.customer = await login('inc-customer@test.harvestrun.app');
   T.driver = await login('inc-driver@test.harvestrun.app');
   T.farmer = await login('inc-farmer@test.harvestrun.app');
