@@ -1,9 +1,12 @@
 // SPEC §4 unit economics. Pure functions, integer cents, no I/O.
+import { calculateCustomerDeliveryFee, DELIVERY_PRICING } from './delivery-pricing';
 
 export const PRICING = {
-  EXPRESS_BASE_CENTS: 499,
-  EXPRESS_PER_MILE_CENTS: 95,
-  BATCH_FLAT_CENTS: 499,
+  /** Delivery fees live in the delivery pricing engine (./delivery-pricing); mirrored here for older callers. */
+  EXPRESS_BASE_CENTS: DELIVERY_PRICING.EXPRESS_BASE_CENTS,
+  EXPRESS_PER_MILE_CENTS: DELIVERY_PRICING.EXPRESS_PER_MILE_CENTS,
+  BATCH_BASE_CENTS: DELIVERY_PRICING.BATCH_BASE_CENTS,
+  BATCH_PER_MILE_CENTS: DELIVERY_PRICING.BATCH_PER_MILE_CENTS,
   HYBRID_PICK_FEE_CENTS: 600,
   SERVICE_FEE_RATE: 0.06,
   VARIABLE_WEIGHT_HOLD_BUFFER: 0.15,
@@ -51,9 +54,12 @@ export function animalPriceCents(a: { price_basis: 'per_head' | 'per_lb_live'; u
 
 const round = (n: number) => Math.round(n);
 
-export function deliveryFeeCents(mode: Mode, miles: number): number {
-  if (mode === 'scheduled_batch') return PRICING.BATCH_FLAT_CENTS;
-  return PRICING.EXPRESS_BASE_CENTS + round(PRICING.EXPRESS_PER_MILE_CENTS * miles);
+/**
+ * Customer delivery fee. Express and Pick & Deliver: $8.99 + $0.95/mi, times the peak multiplier.
+ * Neighborhood Batch: $6.99 + $0.25/mi of the order's share of the route (no peak surge by default).
+ */
+export function deliveryFeeCents(mode: Mode, miles: number, opts: { multiplier?: number; stopShareMiles?: number } = {}): number {
+  return calculateCustomerDeliveryFee({ mode, miles, multiplier: opts.multiplier, stopShareMiles: opts.stopShareMiles });
 }
 
 export function pickFeeCents(mode: Mode): number {
@@ -117,11 +123,13 @@ export function quoteOrder(params: {
   tax_cents?: number;
   /** Live-animal pickup: the hauler's surcharge is added to the pick/handling fee the worker keeps. */
   live_haul?: boolean;
+  /** Peak multiplier for on-demand delivery (1.00-1.50). Defaults to 1.00. */
+  multiplier?: number;
 }): Quote {
   const subtotal = params.lines.reduce((s, l) => s + estimatedLineCents(l), 0);
   const variable = params.lines
     .reduce((s, l) => s + (l.is_variable_weight && !l.processing_dressed_lbs ? estimatedLineCents(l) : variableProcessingCents(l)), 0);
-  const delivery = deliveryFeeCents(params.mode, params.miles);
+  const delivery = deliveryFeeCents(params.mode, params.miles, { multiplier: params.multiplier });
   const pick = pickFeeCents(params.mode) + (params.live_haul ? LIVESTOCK.LIVE_HAUL_FEE_CENTS : 0);
   const service = serviceFeeCents(subtotal);
   const tip = Math.max(0, round(params.tip_cents));
@@ -149,6 +157,8 @@ export interface OrderSplit {
   worker_payout_cents: number;
   worker_delivery_cents: number;
   worker_tip_cents: number;
+  /** What the platform adds so the driver reaches the guaranteed floor (0 when the fees already cover it). */
+  driver_guarantee_topup_cents: number;
   platform_revenue_cents: number;
   /** Collected for the state and remitted; never platform revenue. */
   sales_tax_cents: number;
@@ -163,17 +173,26 @@ export function orderSplit(o: {
   tip_cents: number;
   tax_cents?: number;
   commission_rate: number;
+  /**
+   * Guaranteed delivery pay for this order (time/mileage floor + rush bonus, tips excluded), snapshotted
+   * at checkout or allocated from its batch route. The driver always gets at least the delivery fees they
+   * got before; when the guarantee is higher, the platform tops it up out of its own take.
+   */
+  driver_guarantee_cents?: number | null;
 }): OrderSplit {
   const commission = round(o.subtotal_cents * o.commission_rate);
-  const delivery = o.delivery_fee_cents + (o.pick_fee_cents ?? 0);
+  const fees = o.delivery_fee_cents + (o.pick_fee_cents ?? 0);
+  const topup = Math.max(0, round(o.driver_guarantee_cents ?? 0) - fees);
+  const delivery = fees + topup;
   return {
     sales_tax_cents: o.tax_cents ?? 0,
-    customer_total_cents: o.subtotal_cents + delivery + o.service_fee_cents + o.tip_cents + (o.tax_cents ?? 0),
+    customer_total_cents: o.subtotal_cents + fees + o.service_fee_cents + o.tip_cents + (o.tax_cents ?? 0),
     farmer_payout_cents: o.subtotal_cents - commission,
     worker_payout_cents: delivery + o.tip_cents,
     worker_delivery_cents: delivery,
     worker_tip_cents: o.tip_cents,
-    platform_revenue_cents: commission + o.service_fee_cents,
+    driver_guarantee_topup_cents: topup,
+    platform_revenue_cents: commission + o.service_fee_cents - topup,
   };
 }
 

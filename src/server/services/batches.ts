@@ -4,6 +4,7 @@
 import { evaluateWorkerTierStatus } from './worker-gates';
 import { perishabilityRank, planBatches, VEHICLE_CAPACITY_LBS, type PlanOrder } from '@/domain/ai/dispatch-plan';
 import { orderSplit } from '@/domain/pricing';
+import { allocateRouteGuarantee, calculateDriverGuaranteedPayout } from '@/domain/delivery-pricing';
 import type { VehicleType } from '@/domain/types';
 import { asService, geoJson, many, one, type Db } from '../db';
 import { conflict, forbidden, notFound } from '../errors';
@@ -27,7 +28,8 @@ export async function optimizeBatches(actorId: string | null, opts: { replan?: b
     const got = await one<{ ok: boolean }>(c, "select pg_try_advisory_xact_lock(hashtext('harvestrun.batches')) as ok");
     if (!got?.ok) throw conflict('A batch optimization is already running');
     // Stops that were cancelled or claimed on their own leave their route; routes left with < 2 stops dissolve.
-    await c.query(`update orders set batch_route_id = null
+    // An order that leaves its route goes back to its own checkout guarantee.
+    await c.query(`update orders set batch_route_id = null, batch_guarantee_share_cents = null
                     where batch_route_id in (select id from batch_routes where status = 'forming')
                       and (status not in ('pending', 'preparing', 'ready_for_pickup') or driver_id is not null)`);
     const dead = await many<{ id: string }>(c,
@@ -35,7 +37,7 @@ export async function optimizeBatches(actorId: string | null, opts: { replan?: b
           and ($1 or (select count(*) from orders o where o.batch_route_id = b.id) < 2)`, [!!opts.replan]);
     if (dead.length) {
       const ids = dead.map((d) => d.id);
-      await c.query('update orders set batch_route_id = null where batch_route_id = any($1::uuid[])', [ids]);
+      await c.query('update orders set batch_route_id = null, batch_guarantee_share_cents = null where batch_route_id = any($1::uuid[])', [ids]);
       await c.query("update batch_routes set status = 'cancelled' where id = any($1::uuid[])", [ids]);
     }
 
@@ -67,7 +69,12 @@ export async function optimizeBatches(actorId: string | null, opts: { replan?: b
       for (const b of planBatches(group)) {
         if (b.order_ids.length < 2) continue;
         const members = b.order_ids.map((id) => group.find((g) => g.id === id)!);
-        const payout = members.reduce((s, o) => s + orderSplit({ ...o, commission_rate: o.payout_commission_rate }).worker_payout_cents, 0);
+        // Route guarantee: max($18/hr x route time, miles x $0.65 + drop-offs x $1.25) + 100% of tips,
+        // split across the orders so each settles its share. The driver never gets less than the fees.
+        const tips = members.reduce((s, o) => s + o.tip_cents, 0);
+        const g = calculateDriverGuaranteedPayout({ mode: 'scheduled_batch', estMinutes: b.total_minutes, totalMiles: b.total_miles, stopsCount: members.length, rushBonusCents: 0, tipsCents: tips });
+        const shares = allocateRouteGuarantee(g.baseGuaranteeCents, members.length);
+        const payout = members.reduce((s, o, i) => s + orderSplit({ ...o, commission_rate: o.payout_commission_rate, driver_guarantee_cents: shares[i] }).worker_payout_cents, 0);
         const stops = b.stops.map((s) => {
           const o = members.find((m) => m.id === s.order_id)!;
           return { kind: s.kind, order_id: o.id, order_number: o.order_number, farm_id: o.farm_id, farm_name: o.farm_name,
@@ -75,11 +82,16 @@ export async function optimizeBatches(actorId: string | null, opts: { replan?: b
         });
         const row = await one<{ id: string }>(c,
           `insert into batch_routes (status, optimized_stops, order_ids, total_miles, total_minutes, max_cold_chain_transit_min, total_payout_cents,
-                                     total_weight_lbs, vehicle_required, needs_cooler, scheduled_window_start, scheduled_window_end)
-           values ('forming', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
+                                     total_weight_lbs, vehicle_required, needs_cooler, scheduled_window_start, scheduled_window_end,
+                                     driver_base_guarantee_cents, driver_rush_bonus_cents, driver_tip_cents, est_route_minutes)
+           values ('forming', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning id`,
           [JSON.stringify(stops), b.order_ids, b.total_miles, b.total_minutes, b.max_cold_chain_transit_min, payout,
-            b.total_weight_lbs, b.vehicle_required, b.needs_cooler, members[0].window_start, members[0].window_end]);
+            b.total_weight_lbs, b.vehicle_required, b.needs_cooler, members[0].window_start, members[0].window_end,
+            g.baseGuaranteeCents, g.rushBonusCents, tips, b.total_minutes]);
         await c.query('update orders set batch_route_id = $1 where id = any($2::uuid[])', [row!.id, b.order_ids]);
+        for (const [i, o] of members.entries()) {
+          await c.query('update orders set batch_guarantee_share_cents = $2 where id = $1', [o.id, shares[i]]);
+        }
         created.push(row!.id);
       }
     }
@@ -90,7 +102,8 @@ export async function optimizeBatches(actorId: string | null, opts: { replan?: b
 
 const BATCH_COLS = `b.id, b.status, b.driver_id, b.optimized_stops, b.order_ids, b.total_miles::float8 as total_miles, b.total_minutes,
   b.max_cold_chain_transit_min, b.total_payout_cents, b.total_weight_lbs::float8 as total_weight_lbs, b.vehicle_required, b.needs_cooler,
-  b.scheduled_window_start, b.scheduled_window_end, b.assigned_at, b.completed_at, b.created_at`;
+  b.scheduled_window_start, b.scheduled_window_end, b.assigned_at, b.completed_at, b.created_at,
+  b.driver_base_guarantee_cents, b.driver_rush_bonus_cents, b.driver_tip_cents, b.est_route_minutes`;
 
 /** Open routes for drivers (with the reason a route is blocked for this driver), plus the driver's own routes. */
 export async function listBatches(userId: string) {

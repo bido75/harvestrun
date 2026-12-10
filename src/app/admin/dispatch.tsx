@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Linking, View } from 'react-native';
 import { DispatchMap } from '@/components/admin/dispatch-map';
-import { Feedback, ReasonPicker, Stat, pretty, useAdminAction } from '@/components/admin/shell';
+import { Feedback, ReasonPicker, Stat, pretty, useAdminAction, useAdminMe } from '@/components/admin/shell';
 import { Badge, Button, Card, Chip, Empty, Field, Grid, H3, Loading, P, Row } from '@/components/ui';
 import { api } from '@/lib/api';
 import { ago, MODE_LABEL, STATUS_LABEL } from '@/lib/format';
@@ -35,6 +35,7 @@ export default function AdminDispatch() {
         <Stat label="Farm shifts live" value={data.summary.shifts_live} /><Stat label="SLA warnings" value={data.summary.warnings} tone={data.summary.warnings ? 'warn' : undefined} />
         <Stat label="Open SOS" value={data.summary.sos_open} tone={data.summary.sos_open ? 'warn' : undefined} />
       </Row>
+      <DeliveryPricing />
       {data.incidents.length ? <H3>🆘 Rural safety alerts</H3> : null}
       <Grid min={320}>{data.incidents.map((i) => <Incident key={i.id} i={i} />)}</Grid>
       <Card>
@@ -189,5 +190,72 @@ function Evidence({ incidentId }: { incidentId: string }) {
       })}
       <Button small variant="ghost" title="Snapshot again" busy={busy === 'snap'} onPress={() => run('snap', async () => { await api.post('/api/admin/incident-snapshot', { incident_id: incidentId }); await refresh(); }, 'Snapshot saved')} />
     </View>
+  );
+}
+
+type Pricing = {
+  weather: { adverse_weather: boolean; expires_at: string | null; note: string | null; updated_at: string | null; updated_by_name: string | null };
+  schedule: { active_window: string | null; windows: { days: number[]; startHour: number; endHour: number; label: string }[] };
+  rates: { weather_bonus: number; schedule_bonus: number; max_multiplier: number };
+  farms: { farm_id: string; farm_name: string; multiplier: number; is_peak: boolean; breakdown: { scheduleBonus: number; demandBonus: number; weatherBonus: number } }[];
+};
+const AUTO_OFF = [{ hours: 3, label: '3 h' }, { hours: 6, label: '6 h' }, { hours: 12, label: '12 h' }, { hours: 24, label: '24 h' }, { hours: 0, label: 'Until I turn it off' }];
+const bonus = (n: number) => (n ? `+${n.toFixed(2)}` : '0');
+
+/** Adverse-weather surcharge switch and the live on-demand multiplier per farm. Batch delivery is never surge-priced. */
+function DeliveryPricing() {
+  const { data, refresh } = useApi<Pricing>('/api/admin/pricing', 30_000);
+  const { perms } = useAdminMe();
+  const canChange = perms.has('dispatch.override');
+  const { run, busy, error, notice } = useAdminAction();
+  const [reason, setReason] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [hours, setHours] = useState(6);
+  if (!data) return <Card><Loading /></Card>;
+  const on = data.weather.adverse_weather;
+  const submit = (next: boolean) => reason && run('weather', async () => {
+    await api.post('/api/admin/pricing-weather', { on: next, hours: next && hours ? hours : null, reason_code: reason, note: note.trim() || null });
+    setReason(null); setNote(''); void refresh();
+  }, next ? 'Bad-weather surcharge is on' : 'Bad-weather surcharge is off');
+  return (
+    <Card tone={on ? 'warn' : undefined}>
+      <Row style={{ justifyContent: 'space-between' }} wrap>
+        <H3>🌧️ Delivery pricing · bad-weather surcharge</H3>
+        <Badge tone={on ? 'amber' : 'gray'}>{on ? `ON · +${data.rates.weather_bonus.toFixed(2)}x on-demand` : 'OFF'}</Badge>
+      </Row>
+      <P small muted>
+        When on, Express and Pick & Deliver orders get +{data.rates.weather_bonus.toFixed(2)}x on top of any rush or demand bonus (total capped at {data.rates.max_multiplier.toFixed(2)}x), customers see a Peak badge at checkout, and drivers get the $3 rush bonus. Neighborhood Batch is never surcharged. Orders already placed keep their price.
+      </P>
+      <P small muted>
+        {on ? `Turned on ${data.weather.updated_at ? ago(data.weather.updated_at) : ''}${data.weather.updated_by_name ? ` by ${data.weather.updated_by_name}` : ''}${data.weather.expires_at ? ` · turns off automatically ${new Date(data.weather.expires_at).toLocaleString()}` : ' · stays on until turned off'}`
+          : data.weather.updated_at && data.weather.updated_by_name ? `Last changed ${ago(data.weather.updated_at)} by ${data.weather.updated_by_name}` : 'Not used yet'}
+        {data.weather.note ? ` · “${data.weather.note}”` : ''}
+      </P>
+      <P small muted>Rush window right now: {data.schedule.active_window ?? 'none'} (+{data.rates.schedule_bonus.toFixed(2)}x when active)</P>
+      {data.farms.length ? (
+        <Row wrap gap={6}>
+          {data.farms.map((f) => (
+            <Badge key={f.farm_id} tone={f.is_peak ? 'amber' : 'gray'}>
+              {f.farm_name}: {f.multiplier.toFixed(2)}x (rush {bonus(f.breakdown.scheduleBonus)}, demand {bonus(f.breakdown.demandBonus)}, weather {bonus(f.breakdown.weatherBonus)})
+            </Badge>
+          ))}
+        </Row>
+      ) : null}
+      {canChange ? (
+        <View style={{ gap: 6 }}>
+          <ReasonPicker group="pricing_weather" value={reason} onChange={setReason} label={on ? 'Reason for turning it off' : 'Reason for turning it on'} />
+          {!on ? (
+            <View style={{ gap: 4 }}>
+              <P small muted>Turn off automatically after</P>
+              <Row wrap>{AUTO_OFF.map((a) => <Chip key={a.hours} label={a.label} on={hours === a.hours} onPress={() => setHours(a.hours)} />)}</Row>
+            </View>
+          ) : null}
+          <Field label="Note (optional, e.g. NWS alert number)" value={note} onChangeText={setNote} maxLength={300} />
+          <Button small variant={on ? 'secondary' : 'primary'} busy={busy === 'weather'} disabled={!reason || (!on && reason === 'conditions_cleared')}
+            title={on ? 'Turn bad-weather surcharge off' : 'Turn bad-weather surcharge on'} onPress={() => submit(!on)} />
+        </View>
+      ) : <P small muted>Only Dispatch Ops and Super Admins can change this.</P>}
+      <Feedback error={error} notice={notice} />
+    </Card>
   );
 }

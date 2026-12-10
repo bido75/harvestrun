@@ -87,6 +87,7 @@ export const REASON_CODES = {
   incident_severity: ['initial_triage', 'escalated', 'de_escalated', 'duplicate', 'correction'],
   litigation_hold: ['legal_request', 'insurance_claim', 'police_report', 'investigation', 'released_by_counsel', 'no_claim_expected'],
   review_flag: ['reviewed_ok', 'coaching_done', 'rating_dispute_upheld', 'manual_flag'],
+  pricing_weather: ['severe_weather_alert', 'heavy_rain', 'snow_ice', 'extreme_heat', 'flooding_road_closures', 'conditions_cleared', 'correction'],
 } as const;
 export type ReasonGroup = keyof typeof REASON_CODES;
 export const isReason = (group: ReasonGroup, code: string) => (REASON_CODES[group] as readonly string[]).includes(code);

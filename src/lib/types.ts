@@ -40,7 +40,10 @@ export interface Quote {
   total_cents: number; hold_buffer_cents: number; authorized_amount_cents: number; distance_miles: number; distance_source: 'mapbox' | 'estimate'; eta_minutes: number;
   requires_cold_chain: boolean; delivery_address: string; tax_cents?: number;
   livestock_fulfillment: LivestockFulfillment | null; requires_livestock_hauler: boolean; processing_fee_cents: number; haul_fee_cents: number;
+  pricing?: { multiplier: number; is_peak: boolean; peak_window: string | null; breakdown: { scheduleBonus: number; demandBonus: number; weatherBonus: number } | null };
+  delivery_options?: DeliveryOption[];
 }
+export interface DeliveryOption { mode: 'express_delivery' | 'scheduled_batch' | 'hybrid_pick_deliver'; delivery_fee_cents: number; pick_fee_cents?: number; multiplier: number; is_peak: boolean }
 export interface Address { id: string; label: string; address: string; gate_notes: string | null; is_default: boolean; location: Point }
 export interface Shift {
   id: string; farm_id: string; worker_id: string | null; title: string; description: string | null; task_type: 'harvest' | 'packing' | 'livestock_prep' | 'hybrid_pick_deliver';

@@ -190,6 +190,13 @@ describe('perishability-aware batch routes', () => {
     expect(drops.indexOf(chilled.id)).toBeLessThan(drops.indexOf(hardy.id));
     expect(b.needs_cooler).toBe(true);
 
+    // Route guarantee: never below $18/hr of route time, split across the stops, plus 100% of tips.
+    const [g] = await sql(`select total_minutes, total_payout_cents, driver_base_guarantee_cents, driver_tip_cents from batch_routes where id = $1`, [b.id]);
+    expect(g.driver_base_guarantee_cents).toBeGreaterThanOrEqual(Math.round((g.total_minutes / 60) * 1800));
+    expect(g.total_payout_cents).toBeGreaterThanOrEqual(g.driver_base_guarantee_cents + g.driver_tip_cents);
+    const shares = await sql('select batch_guarantee_share_cents as s from orders where id = any($1::uuid[])', [[hardy.id, chilled.id]]);
+    expect(shares.reduce((t, r) => t + r.s, 0)).toBe(g.driver_base_guarantee_cents);
+
     // Orders in a route leave the single-gig board.
     expect((await act('claim', hardy.id, T.marcus)).status).toBe(409);
     const list = await call(batchesRoute.GET, 'GET', '/api/v1/batches', { token: T.ana });
