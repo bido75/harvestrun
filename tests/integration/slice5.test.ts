@@ -16,7 +16,7 @@ import * as syncRoute from '@/app/api/v1/sync+api';
 import { eventHash } from '@/domain/ai/sha256';
 import { orderSplit } from '@/domain/pricing';
 import { pool } from '@/server/db';
-import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const T: Record<string, string> = {};
 async function login(who: string) {
@@ -41,8 +41,10 @@ const sync = async (token: string, device: string, events: unknown[]) => {
   return r.json.results as { status: string; message: string; duplicate?: boolean }[];
 };
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   for (const who of ['jordan', 'lea', 'marcus', 'admin']) T[who] = await login(who);
+  await enableTwoStep(T.admin);
   const pm = await call(onboardingRoute.POST, 'POST', '/api/onboarding/payment-method', { token: T.jordan, params: { step: 'payment-method' }, body: { return_path: '/customer' } });
   expect(pm.status, JSON.stringify(pm.json)).toBe(200);
   await sql('update worker_profiles set next_selfie_required = false, is_online = true, strike_count = 0 where user_id = $1', [IDS.marcus]);

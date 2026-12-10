@@ -1,6 +1,7 @@
 // Two-step sign-in (TOTP): enrol, confirm, sign in with a ticket, reject replays, bad codes and tickets,
 // and turn it off with a current code. Each test uses its own user.
 import { describe, expect, it } from 'vitest';
+import * as adminRoute from '@/app/api/admin/[view]+api';
 import * as authRoute from '@/app/api/auth/[action]+api';
 import { base32Decode, hotp, totpStep } from '@/domain/totp';
 import { asService } from '@/server/db';
@@ -88,5 +89,16 @@ describe('two-step sign-in', () => {
     const u = await signup('admin', true);
     const r = await login(u.email);
     expect(r.json.mfa_setup_required).toBe(true);
+  });
+
+  it('keeps admins out of the console until two-step sign-in is on', async () => {
+    const u = await signup('gate', true);
+    const before = await call(adminRoute.GET, 'GET', '/api/admin/users', { token: u.token, params: { view: 'users' } });
+    expect(before.status).toBe(403);
+    expect(before.json.error.code).toBe('two_step_required');
+    const secret = (await act('mfa-enroll', u.token)).json.secret as string;
+    expect((await act('mfa-confirm', u.token, { code: codeNow(secret) })).status).toBe(200);
+    const after = await call(adminRoute.GET, 'GET', '/api/admin/users', { token: u.token, params: { view: 'users' } });
+    expect(after.json.error?.code).not.toBe('two_step_required');
   });
 });

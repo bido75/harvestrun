@@ -15,7 +15,7 @@ import { pool } from '@/server/db';
 import { env } from '@/server/env';
 import { expireSubstitutions } from '@/server/services/substitutions';
 import { cancellationFee } from '@/domain/cancellation';
-import { call, IDS, SEAL, JPEG, PASSWORD, sql } from './helpers';
+import { call, IDS, SEAL, JPEG, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const step = (s: string, token: string, body?: unknown) => call(onboardingRoute.POST, 'POST', `/api/onboarding/${s}`, { token, params: { step: s }, body });
 const adminAct = (view: string, body: unknown) => call(adminRoute.POST, 'POST', `/api/admin/${view}`, { token: T.admin, params: { view }, body });
@@ -64,8 +64,10 @@ async function login(who: string, deviceId?: string) {
   return r.json.access_token as string;
 }
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   for (const who of ['jordan', 'sam', 'lea', 'marcus', 'ana', 'admin']) T[who] = await login(who);
+  await enableTwoStep(T.admin);
 });
 afterAll(async () => { await pool().end(); });
 

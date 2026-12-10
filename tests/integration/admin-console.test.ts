@@ -12,7 +12,7 @@ import { hashPassword } from '@/server/auth';
 import { pool } from '@/server/db';
 import { env } from '@/server/env';
 import { processPendingTransfers } from '@/server/services/settlement';
-import { call, IDS, JPEG, PASSWORD, sql, makeTierReady } from './helpers';
+import { call, IDS, JPEG, PASSWORD, sql, makeTierReady, enableTwoStep, resetTwoStep } from './helpers';
 
 const T: Record<string, string> = {};
 const U = {
@@ -42,6 +42,7 @@ const stepUp = async (who: string) => expect((await post('step-up', T[who], { pa
 const auditRows = (targetId: string) => sql<{ admin_id: string | null; action_type: string; reason_code: string | null; previous_state: any; new_state: any }>(
   'select admin_id, action_type, reason_code, previous_state, new_state from admin_audit_logs where target_id = $1 order by id', [targetId]);
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   const hash = await hashPassword(PASSWORD);
   const users: [string, string, string, string][] = [
@@ -77,6 +78,7 @@ beforeAll(async () => {
   T.compliance = await login('compliance@demo.harvestrun.app');
   T.dispatch = await login('dispatch@demo.harvestrun.app');
   T.support = await login('support@demo.harvestrun.app');
+  for (const t of [T.admin, T.compliance, T.dispatch, T.support]) await enableTwoStep(t);
   T.driver = await login('m7-driver@test.harvestrun.app');
   T.customer = await login('m7-customer@test.harvestrun.app');
 });

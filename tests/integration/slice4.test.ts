@@ -19,7 +19,7 @@ import * as threadAction from '@/app/api/v1/threads/[id]/[action]+api';
 import { pool } from '@/server/db';
 import { env } from '@/server/env';
 import { closeThreads, escalateShifts, prepDelayAlerts, releaseStaleDrivers } from '@/server/services/watchdog';
-import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, LEA, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const T: Record<string, string> = {};
 const HOME = { lat: 39.6068, lng: -75.8333 }; // Jordan's seeded drop-off
@@ -68,8 +68,10 @@ const deliverIt = async (id: string) => {
 const freeMarcus = () => sql(`update orders set driver_id = null, claim_expires_at = null, claim_acknowledged_at = null
                                where driver_id = $1 and status in ('pending', 'preparing', 'substitution_pending', 'ready_for_pickup', 'in_transit')`, [IDS.marcus]);
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   for (const who of ['jordan', 'lea', 'marcus', 'ana', 'admin']) T[who] = await login(who);
+  await enableTwoStep(T.admin);
   const pm = await call(onboardingRoute.POST, 'POST', '/api/onboarding/payment-method', { token: T.jordan, params: { step: 'payment-method' }, body: { return_path: '/customer' } });
   expect(pm.status, JSON.stringify(pm.json)).toBe(200);
   await sql('update worker_profiles set next_selfie_required = false, is_online = true, strike_count = 0 where user_id in ($1, $2)', [IDS.marcus, IDS.ana]);

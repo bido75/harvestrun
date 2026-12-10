@@ -19,7 +19,7 @@ import * as voice from '@/app/api/v1/ai/voice-command+api';
 import * as syncRoute from '@/app/api/v1/sync+api';
 import { eventHash } from '@/domain/ai/sha256';
 import { pool } from '@/server/db';
-import { call, IDS, MANUAL, SEAL, JPEG, PASSWORD, sql } from './helpers';
+import { call, IDS, MANUAL, SEAL, JPEG, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const POOL_KEY = '__harvestrun_pg_pool__';
 const T: Record<string, string> = {};
@@ -47,6 +47,7 @@ const ev = (type: string, payload: Record<string, unknown>, prev: string | null,
   return { ...base, prev_hash: prev, hash: eventHash(prev, base) };
 };
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   const g = globalThis as Record<string, any>;
   if (g[POOL_KEY]?.ended) delete g[POOL_KEY];
@@ -66,6 +67,7 @@ beforeAll(async () => {
   process.env.AI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
   process.env.AI_TIMEOUT_MS = '400';
   for (const who of ['jordan', 'sam', 'marcus', 'admin']) T[who] = await login(who);
+  await enableTwoStep(T.admin);
   const pm = await call(onboarding.POST, 'POST', '/api/onboarding/payment-method', { token: T.jordan, params: { step: 'payment-method' }, body: { return_path: '/customer' } });
   expect(pm.status, JSON.stringify(pm.json)).toBe(200);
 });

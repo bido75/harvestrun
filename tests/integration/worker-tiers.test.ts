@@ -13,7 +13,7 @@ import { hashPassword } from '@/server/auth';
 import { asService, pool } from '@/server/db';
 import { canWorkerClaimGig, evaluateWorkerTierStatus } from '@/server/services/worker-gates';
 import { purgeable, recordRetention, setLitigationHold } from '@/server/services/retention';
-import { call, PASSWORD, sql } from './helpers';
+import { call, PASSWORD, sql, enableTwoStep, resetTwoStep } from './helpers';
 
 const W = { fresh: 'd0000000-0000-4000-8000-0000000000c1', vet: 'd0000000-0000-4000-8000-0000000000c2', farmer: 'd0000000-0000-4000-8000-0000000000c3', legacy: 'd0000000-0000-4000-8000-0000000000c4' };
 const FARM = 'e0000000-0000-4000-8000-0000000000c1';
@@ -33,6 +33,7 @@ const claimShift = (id: string, token: string) => call(shiftAction.POST, 'POST',
 const shiftSql = (id: string, extra = '') => sql(`insert into farm_shifts (id, farm_id, title, task_type, pay_type, rate_cents, estimated_hours, wps_confirmed, water_shade_confirmed, start_time, end_time${extra ? ', requires_equipment' : ''})
   values ($1, $2, 'Tier test shift', 'harvest', 'hourly', 1800, 4, true, true, now() + interval '1 day', now() + interval '1 day 4 hours'${extra ? ', true' : ''})`, [id, FARM]);
 
+afterAll(() => resetTwoStep());
 beforeAll(async () => {
   const hash = await hashPassword(PASSWORD);
   for (const [id, email, name, role] of [[W.fresh, 'tier-fresh@test.harvestrun.app', 'Fern Fresh', 'gig_worker'], [W.vet, 'tier-vet@test.harvestrun.app', 'Val Veteran', 'gig_worker'],
@@ -45,6 +46,7 @@ beforeAll(async () => {
   for (const id of [SHIFT.a, SHIFT.b, SHIFT.c, SHIFT.legacy]) await shiftSql(id);
   await shiftSql(SHIFT.equip, 'equipment');
   T.admin = await login('admin@demo.harvestrun.app');
+  await enableTwoStep(T.admin);
   T.fresh = await login('tier-fresh@test.harvestrun.app');
   T.vet = await login('tier-vet@test.harvestrun.app');
   T.legacy = await login('tier-legacy@test.harvestrun.app');
