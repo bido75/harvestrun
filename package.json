@@ -48,6 +48,7 @@
     "@types/react": "~19.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
+    "offstage-cloud": "https://api.offstage.cloud/sdk/offstage-cloud-0.3.6.tgz",
     "typescript": "~6.0.3",
     "vitest": "^5.1.2"
   },
@@ -70,7 +71,9 @@
     "secret-scan": "node scripts/secret-scan.mjs --staged",
     "ship": "node scripts/ship.mjs",
     "prepare": "node -e \"try{require('child_process').execSync('git config core.hooksPath .githooks',{stdio:'ignore'})}catch{}\"",
-    "e2e:orders": "node scripts/e2e-open-orders.mjs"
+    "e2e:orders": "node scripts/e2e-open-orders.mjs",
+    "offstage:verify": "node --env-file-if-exists=.env scripts/offstage/verify.mjs",
+    "offstage:ios": "node --env-file-if-exists=.env scripts/offstage/ios-sim.mjs"
   },
   "private": true
 }

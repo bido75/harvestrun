@@ -1,0 +1,70 @@
+name: iOS Simulator (Offstage Mac)
+
+# Builds the app for the iOS Simulator on a remote Offstage Mac (macOS 27, Xcode 27.2), launches it on an
+# iPhone 18 Pro, and uploads a screenshot + build logs. Runs on pushes to main that change native config,
+# and by hand (Actions > iOS Simulator > Run workflow). Each run takes ~8 min on the Mac (about $0.15).
+# Needs the repository secret OFFSTAGE_API_KEY (an Offstage service key). Without it the job is skipped.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - app.json
+      - eas.json
+      - package.json
+      - package-lock.json
+      - modules/**
+      - assets/expo.icon/**
+      - scripts/offstage/**
+      - .github/workflows/ios-simulator.yml
+  workflow_dispatch:
+    inputs:
+      device:
+        description: Simulator model
+        default: iPhone 18 Pro
+      api_url:
+        description: EXPO_PUBLIC_API_URL baked into the build (blank = sign-in screen only, no backend)
+        default: ''
+
+concurrency:
+  group: ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      OFFSTAGE_API_KEY: ${{ secrets.OFFSTAGE_API_KEY }}
+      OFFSTAGE_API_URL: https://api.offstage.cloud
+      OFFSTAGE_IOS_DEVICE: ${{ inputs.device || 'iPhone 18 Pro' }}
+      EXPO_PUBLIC_API_URL: ${{ inputs.api_url || vars.EXPO_PUBLIC_API_URL || '' }}
+    steps:
+      - name: Check for the Offstage key
+        id: key
+        run: |
+          if [ -z "$OFFSTAGE_API_KEY" ]; then
+            echo "::notice::OFFSTAGE_API_KEY secret is not set; skipping the iOS Simulator run."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.present == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          node-version: 22
+      # Only the SDK is needed on the runner; the app's own dependencies are installed on the Mac.
+      - name: Install the Offstage SDK
+        if: steps.key.outputs.present == 'true'
+        run: npm install --no-save --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/offstage" https://api.offstage.cloud/sdk/offstage-cloud-0.3.6.tgz && mkdir -p node_modules && ln -s "$RUNNER_TEMP/offstage/node_modules/offstage-cloud" node_modules/offstage-cloud
+      - name: Build, launch and screenshot on an Offstage Mac
+        if: steps.key.outputs.present == 'true'
+        run: node scripts/offstage/ios-sim.mjs
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.key.outputs.present == 'true'
+        with:
+          name: ios-simulator
+          path: offstage-out
+          if-no-files-found: ignore
