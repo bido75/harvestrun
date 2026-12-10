@@ -37,7 +37,7 @@ export async function profileCenter(userId: string, sessionId: string) {
   const data = await asUser(userId, async (c) => {
     const u = await one<Record<string, unknown> & { password_hash?: string }>(c,
       `select id, email, pending_email, phone, phone_verified_at, email_verified_at, full_name, timezone, language, avatar_upload_id,
-              pending_avatar_upload_id is not null as pending_avatar, password_hash is not null as has_password, badge_number, created_at
+              pending_avatar_upload_id is not null as pending_avatar, password_hash is not null as has_password, totp_enabled_at is not null as two_step_on, badge_number, created_at
          from users where id = $1`, [userId]);
     const roles = (await many<{ role: UserRole }>(c, 'select role from user_roles where user_id = $1', [userId])).map((r) => r.role);
     const worker = roles.includes('gig_worker') ? await one<Record<string, unknown> & { background_status: string }>(c,
