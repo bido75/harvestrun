@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Linking, Platform, View } from 'react-native';
 import { Avatar, IdPassModal } from '@/components/id-pass';
+import { TwoStepCard } from '@/components/two-step';
 import { Badge, Button, Card, Chip, Columns, Divider, Empty, Field, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { RADIUS_CHOICES, TIP_CHOICES, type GigTypes } from '@/domain/preferences';
 import { api } from '@/lib/api';
@@ -23,7 +24,7 @@ interface Prefs {
 }
 interface Profile {
   user: { id: string; email: string; pending_email: string | null; phone: string | null; phone_verified_at: string | null; email_verified_at: string | null; full_name: string;
-    timezone: string; language: 'en' | 'es'; avatar_upload_id: string | null; pending_avatar: boolean; has_password: boolean; avatar_locked: boolean; portrait_needs_review: boolean };
+    timezone: string; language: 'en' | 'es'; avatar_upload_id: string | null; pending_avatar: boolean; has_password: boolean; two_step_on: boolean; avatar_locked: boolean; portrait_needs_review: boolean };
   roles: Role[]; preferences: Prefs;
   customer: { cold_chain_notes: string | null; allergen_notes: string | null; payment_method_label: string | null } | null;
   farms: { id: string; name: string; tagline: string | null; operating_hours: string | null; pickup_instructions: string | null; onboarding_status: string }[];
@@ -408,6 +409,8 @@ function SecurityTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
   return (
     <Columns
       left={(
+        <>
+        <TwoStepCard on={!!p.user.two_step_on} onDone={onDone} />
         <Card>
           <H3>{p.user.has_password ? 'Change password' : 'Set a password'}</H3>
           {p.user.has_password ? <Field label="Current password" value={current} onChangeText={setCurrent} secureTextEntry autoComplete="current-password" /> : null}
@@ -419,6 +422,7 @@ function SecurityTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
           <P small muted>Two-step sign-in with an authenticator app is coming in a follow-up release.</P>
           {error ? <Notice>{error}</Notice> : null}
         </Card>
+        </>
       )}
       right={(
         <Card>

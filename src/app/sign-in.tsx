@@ -22,6 +22,7 @@ export default function SignIn() {
   const [phone, setPhone] = useState('');
   const [roles, setRoles] = useState<Role[]>(['customer']);
   const [code, setCode] = useState('');
+  const [mfaTicket, setMfaTicket] = useState<string | null>(null);
   const [codeSent, setCodeSent] = useState(false);
   const [devCode, setDevCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,7 +44,7 @@ export default function SignIn() {
       <View style={{ maxWidth: 460, width: '100%', alignSelf: 'center', gap: 12 }}>
         <H1>Welcome to HarvestRun</H1>
         <P muted>Farm-fresh food, delivered by neighbors.</P>
-        <Segmented<Mode> value={mode} onChange={(m) => { setMode(m); setError(null); setCodeSent(false); setDevCode(null); }}
+        <Segmented<Mode> value={mode} onChange={(m) => { setMode(m); setError(null); setCodeSent(false); setDevCode(null); setMfaTicket(null); }}
           options={[{ value: 'password', label: 'Sign in' }, { value: 'code', label: 'Email code' }, { value: 'signup', label: 'Create account' }]} />
         <Card>
           <View style={{ gap: 10 }}>
@@ -72,7 +73,20 @@ export default function SignIn() {
 
             {mode === 'password' ? (
               <>
-                <Button title="Sign in" busy={busy} disabled={!email || !password} onPress={() => run(async () => signIn(await api.post<Tokens>('/api/auth/login', { email, password })))} />
+                {mfaTicket ? (
+                  <>
+                    <Field label="6-digit code from your authenticator app" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={6} autoComplete="one-time-code" />
+                    <Button title="Verify and sign in" busy={busy} disabled={code.length !== 6}
+                      onPress={() => run(async () => signIn(await api.post<Tokens>('/api/auth/mfa-verify', { ticket: mfaTicket, code })))} />
+                  </>
+                ) : (
+                  <Button title="Sign in" busy={busy} disabled={!email || !password}
+                    onPress={() => run(async () => {
+                      const r = await api.post<Tokens & { mfa_required?: boolean; mfa_ticket?: string }>('/api/auth/login', { email, password });
+                      if (r.mfa_required && r.mfa_ticket) { setMfaTicket(r.mfa_ticket); setCode(''); return; }
+                      await signIn(r);
+                    })} />
+                )}
                 <Button title="Forgot password?" variant="ghost" small onPress={() => { setMode('reset'); setCodeSent(false); }} />
               </>
             ) : null}

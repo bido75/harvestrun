@@ -1,8 +1,9 @@
 import { refreshSession, revokeSession } from '@/server/auth';
 import { notFound } from '@/server/errors';
-import { route } from '@/server/http';
+import { route, z } from '@/server/http';
 import { auth as S } from '@/server/schemas';
 import * as accounts from '@/server/services/accounts';
+import * as mfa from '@/server/services/mfa';
 
 const meta = (request: Request, ip: string) => ({ ip, userAgent: request.headers.get('user-agent') ?? undefined, deviceId: request.headers.get('x-device-id') ?? undefined });
 
@@ -20,6 +21,11 @@ const handlers: Record<string, ReturnType<typeof route<any, any>>> = {
   // Signed in: phone OTP over Twilio SMS.
   'request-phone-code': route({ limit: 'auth', body: S.requestPhoneCode }, ({ ctx, body }) => accounts.requestPhoneCode(ctx.userId, body.phone)),
   'verify-phone': route({ limit: 'auth', body: S.verifyPhone }, ({ ctx, body }) => accounts.verifyPhone(ctx.userId, body.code)),
+  'mfa-verify': route({ public: true, limit: 'auth', body: z.object({ ticket: z.string().min(10).max(2000), code: z.string().regex(/^\d{6}$/) }) },
+    ({ body, request, ip }) => mfa.completeMfaLogin(body.ticket, body.code, meta(request, ip))),
+  'mfa-enroll': route({ limit: 'auth' }, ({ ctx }) => mfa.enrollTotp(ctx.userId)),
+  'mfa-confirm': route({ limit: 'auth', body: z.object({ code: z.string().regex(/^\d{6}$/) }) }, ({ ctx, body, ip }) => mfa.confirmTotp(ctx.userId, body.code, ip)),
+  'mfa-disable': route({ limit: 'auth', body: z.object({ code: z.string().regex(/^\d{6}$/) }) }, ({ ctx, body, ip }) => mfa.disableTotp(ctx.userId, body.code, ip)),
   logout: route({}, async ({ ctx }) => { await revokeSession(ctx.sessionId); return { ok: true }; }),
 };
 

@@ -7,6 +7,7 @@ import { audit } from '../http';
 import { sendEmail, sendSms } from '../providers/messaging';
 import * as pay from '../providers/payments';
 import { passSummary } from './id-pass';
+import { mfaTicket } from './mfa';
 import { agreementsIn, evaluateIn, tierSummaryIn } from './worker-gates';
 
 const SELF_SERVE_ROLES: UserRole[] = ['customer', 'farmer', 'gig_worker'];
@@ -35,14 +36,19 @@ export async function signUp(input: { email: string; password: string; full_name
 export async function signIn(email: string, password: string, meta: { ip: string; userAgent?: string; deviceId?: string }) {
   // Failures are recorded in a committed transaction; throwing inside it would roll the audit row back.
   const out = await asService(async (c) => {
-    const u = await one<{ id: string; password_hash: string | null; is_suspended: boolean }>(c, 'select id, password_hash, is_suspended from users where lower(email) = lower($1)', [email]);
+    const u = await one<{ id: string; password_hash: string | null; is_suspended: boolean; totp_enabled_at: Date | null }>(c, 'select id, password_hash, is_suspended, totp_enabled_at from users where lower(email) = lower($1)', [email]);
     const ok = await verifyPassword(password, u?.password_hash ?? null);
     if (!u || !ok) {
       await audit(c, u?.id ?? null, 'auth.failed_password', 'user', u?.id ?? null, { email }, meta.ip);
       return null;
     }
     if (u.is_suspended) return 'suspended' as const;
-    return createSession(c, u.id, meta);
+    // Two-step sign-in: the password is right, so hand out a short ticket and wait for the app's code.
+    if (u.totp_enabled_at) return { mfa_required: true as const, mfa_ticket: mfaTicket(u.id) };
+    const tokens = await createSession(c, u.id, meta);
+    // Admins are told to set up two-step sign-in; enforcement on admin actions is not built yet.
+    const admin = await one(c, `select 1 from user_roles where user_id = $1 and role = 'admin'`, [u.id]);
+    return { ...tokens, mfa_setup_required: !!admin };
   });
   if (out === 'suspended') throw new HttpError(403, 'This account is suspended', 'suspended');
   if (!out) throw unauthorized('Email or password is incorrect');
