@@ -2,12 +2,13 @@ import { ChatPanel } from '@/components/chat';
 import { RateCard, ReportProblem } from '@/components/safety';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Image, View } from 'react-native';
+import { Image, Text, View } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
 import { DeviceAiCard, FarmInsightsCard, VoiceCopilot } from '@/components/ai';
 import { AnimalPhoto, AnimalStatusBadge, CutSheetSummary, animalPriceLabel, harvestLabel } from '@/components/livestock';
 import { FULFILLMENT_LABEL, MANUAL_ANIMAL_STATUSES, ANIMAL_STATUS_LABEL, SPECIES_LABEL, ageLabel } from '@/domain/livestock';
 import { estimatedDressedLbs, LIVESTOCK } from '@/domain/pricing';
+import { finalizeBlockers, keypadInput, parseKeypadNumber } from '@/domain/pickup';
 import type { AnimalSpecies, AnimalStatus } from '@/domain/types';
 import { takePhoto } from '@/lib/device';
 import { NotificationsCard } from '@/components/notifications';
@@ -87,6 +88,9 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
   // Lines weighed before capture: variable-weight meat, and butchered animals (final dressed weight).
   const variable = o.items.filter((i) => i.is_variable_weight || i.est_dressed_weight_lbs != null);
   const hasAnimals = o.items.some((i) => i.ear_tag);
+  // Every reason the finalize button is greyed out, shown under it so the farmer knows what is left.
+  const blockers = finalizeBlockers({ live_animal: !!o.requires_livestock_hauler, requires_cold_chain: !!o.requires_cold_chain, packages, hold_temp_f: holdTemp,
+    weighed: variable.map((i) => ({ label: i.ear_tag ? `Tag #${i.ear_tag}` : i.name, value: weights[i.id] })) });
   const post = (action: string, body: object = {}) => run(action, () => api.post(`/api/orders/${o.id}/${action}`, body));
   const showQr = async () => { const d = await run('qr', () => api.get<Order>(`/api/orders/${o.id}`)); if (d?.pickup_qr_token) setQr(d.pickup_qr_token); };
   return (
@@ -107,14 +111,14 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
           <CutSheetSummary sheet={i.cut_sheet} />
           {i.est_dressed_weight_lbs != null && ['pending', 'preparing'].includes(o.status) ? (
             <Field cream label={`Final dressed weight (lb) · est. ${i.est_dressed_weight_lbs} lb · processing ${money(LIVESTOCK.PROCESSING_PER_DRESSED_LB_CENTS)}/lb + ${money(LIVESTOCK.PROCESSING_BASE_CENTS)}`}
-              value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
+              value={weights[i.id] ?? ''} placeholder={`Weight in lb, e.g. ${i.est_dressed_weight_lbs}`} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: keypadInput(v) })} />
           ) : i.final_dressed_weight_lbs != null ? <P small muted>Dressed {i.final_dressed_weight_lbs} lb · processing {money(i.processing_fee_cents ?? 0)}</P> : null}
         </View>
       ) : (
         <View key={i.id}>
           <MoneyRow label={`${i.emoji ?? ''} ${i.name} × ${i.quantity}${i.is_variable_weight ? ` · est ${i.estimated_weight_lbs} lb` : ''}`} value={money(i.final_line_total_cents)} />
           {i.is_variable_weight && ['pending', 'preparing'].includes(o.status) ? (
-            <Field cream label={`Final weight (lb) · ${money(i.unit_price_cents)}/lb`} value={weights[i.id] ?? ''} keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: v })} />
+            <Field cream label={`Final weight (lb) · ${money(i.unit_price_cents)}/lb`} value={weights[i.id] ?? ''} placeholder="Weight in lb" keyboardType="decimal-pad" onChangeText={(v) => setWeights({ ...weights, [i.id]: keypadInput(v) })} />
           ) : i.final_weight_lbs ? <P small muted>Weighed {i.final_weight_lbs} lb</P> : null}
           {i.substitution_status === 'proposed' ? <Badge tone="amber">Waiting for the customer (10 min)</Badge>
             : i.substitution_status === 'approved' ? <P small muted>✓ Change approved{i.substitute_name ? `: ${i.substitute_name}` : ''}</P>
@@ -127,10 +131,10 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
         <View style={{ gap: 6 }}>
           <P small muted>Seal and label every {o.requires_livestock_hauler ? 'animal (ear tag visible)' : 'package'} with {`ORD-${o.order_number ?? ''}`}{hasAnimals ? ` / ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')}` : ''}. The courier only scans and cross-checks; they never weigh or open anything.</P>
           <Row wrap>
-            <Field cream label={o.requires_livestock_hauler ? 'Animals going out' : 'Sealed packages'} value={packages} keyboardType="number-pad" onChangeText={setPackages} />
-            {o.requires_cold_chain ? <Field cream label="Holding temp (°F, must be ≤ 40)" value={holdTemp} keyboardType="decimal-pad" onChangeText={setHoldTemp} /> : null}
+            <Field cream label={o.requires_livestock_hauler ? 'Animals going out' : 'Sealed packages'} value={packages} placeholder="Number, e.g. 1" keyboardType="number-pad" onChangeText={(v) => setPackages(keypadInput(v, false))} />
+            {o.requires_cold_chain ? <Field cream label="Holding temp (°F, must be ≤ 40)" value={holdTemp} placeholder="°F, e.g. 36" keyboardType="decimal-pad" onChangeText={(v) => setHoldTemp(keypadInput(v))} /> : null}
           </Row>
-          {o.requires_cold_chain && Number(holdTemp) > 40 ? <Notice>Above 40°F. Chill the packages before handing them to a courier.</Notice> : null}
+          {o.requires_cold_chain && parseKeypadNumber(holdTemp) > 40 ? <Notice>Above 40°F. Chill the packages before handing them to a courier.</Notice> : null}
         </View>
       ) : o.package_count ? <P small muted>📦 {o.package_count} sealed {o.requires_livestock_hauler ? 'animal(s)' : 'package(s)'}{o.farmer_verified_temp_f != null ? ` · held at ${o.farmer_verified_temp_f}°F` : ''}{o.pickup_crosscheck ? ` · courier cross-check: ${o.pickup_crosscheck === 'ai' ? 'Gemma matched the photo' : 'done by hand'}` : ''}</P> : null}
       <Divider />
@@ -141,17 +145,18 @@ function FarmOrderCard({ o }: { o: Order & { items: NonNullable<Order['items']> 
         {o.status === 'pending' ? <Button small title="Start preparing" busy={busy === 'start-prep'} onPress={() => post('start-prep')} /> : null}
         {['pending', 'preparing'].includes(o.status) ? (
           <Button small title={hasAnimals && variable.length ? 'Finalize Weight & Generate Pickup QR' : 'Mark Ready & Generate Pickup QR'} busy={busy === 'ready'}
-            disabled={variable.some((i) => !(Number(weights[i.id]) > 0)) || !(Number.isInteger(Number(packages)) && Number(packages) >= 1)
-              || (o.requires_cold_chain && (holdTemp.trim() === '' || Number.isNaN(Number(holdTemp)) || Number(holdTemp) > 40))}
-            onPress={() => post('ready', { weights: variable.map((i) => ({ order_item_id: i.id, final_weight_lbs: Number(weights[i.id]) })), package_count: Number(packages),
-              farmer_verified_temp_f: o.requires_cold_chain ? Number(holdTemp) : undefined })} />
+            disabled={blockers.length > 0}
+            onPress={() => post('ready', { weights: variable.map((i) => ({ order_item_id: i.id, final_weight_lbs: parseKeypadNumber(weights[i.id]) })), package_count: parseKeypadNumber(packages),
+              farmer_verified_temp_f: o.requires_cold_chain ? parseKeypadNumber(holdTemp) : undefined })} />
         ) : null}
         {o.status === 'ready_for_pickup' ? <Button small variant="secondary" title={qr ? 'Hide pickup QR' : 'Show pickup QR'} busy={busy === 'qr'} onPress={() => (qr ? setQr(null) : showQr())} /> : null}
         {['pending', 'preparing', 'ready_for_pickup'].includes(o.status) ? <Button small variant="ghost" title="Cancel & refund" busy={busy === 'cancel'} onPress={() => post('cancel', { reason: 'Cancelled by the farm' })} /> : null}
       </Row>
+      {['pending', 'preparing'].includes(o.status) && blockers.length ? <P small muted>To generate the pickup QR: {blockers.join(' · ')}.</P> : null}
       {qr ? (
         <View style={{ alignItems: 'center', padding: 12, backgroundColor: '#fff', borderRadius: 12, gap: 6 }}>
           <QRCode value={qr} size={200} />
+          {__DEV__ ? <P small muted style={{ maxWidth: 320 }}>🧪 Dev only, pickup code to paste on the courier’s phone: <Text selectable style={{ fontFamily: 'monospace', fontSize: 11 }}>{qr}</Text></P> : null}
           <P small muted>Courier scans this at pickup and the sealed manifest fills in on their phone. Label <P small style={{ fontWeight: '800', letterSpacing: 1 }}>{`ORD-${o.order_number ?? ''}`}</P>{hasAnimals ? ` · lot ${o.items.filter((i) => i.ear_tag).map((i) => `#${i.ear_tag}`).join(', ')} → ${o.customer_name}` : ''}{o.package_count ? ` · ${o.package_count} sealed` : ''}</P>
         </View>
       ) : null}

@@ -43,6 +43,50 @@ export function checkFinalization(p: { requires_cold_chain: boolean; live_animal
   return null;
 }
 
+/** Reads a number typed on a phone keypad: trims spaces and accepts a decimal comma ("36,5"). Blank or junk is NaN. */
+export function parseKeypadNumber(s: string | null | undefined): number {
+  const t = (s ?? '').trim().replace(',', '.');
+  return t === '' ? NaN : Number(t);
+}
+
+/**
+ * Keeps only what a number field can hold as the farmer types. Web browsers ignore the mobile
+ * keypad hint, so letters, units or the order label could end up in the box and keep the button off.
+ */
+export function keypadInput(v: string, decimal = true): string {
+  if (!decimal) return v.replace(/\D/g, '');
+  const t = v.replace(/[^0-9.,]/g, '');
+  const i = t.search(/[.,]/);
+  return i < 0 ? t : t.slice(0, i + 1) + t.slice(i + 1).replace(/[.,]/g, '');
+}
+
+/**
+ * What the farmer still has to fill in before "Mark Ready & Generate Pickup QR" can be pressed, in
+ * the order the fields appear on the card. Empty when the order can be finalized. Shown under the
+ * button so a greyed-out button always says why.
+ */
+export function finalizeBlockers(p: {
+  live_animal: boolean;
+  requires_cold_chain: boolean;
+  /** Weighed lines: label for the message and what was typed. */
+  weighed: { label: string; value: string | undefined }[];
+  packages: string;
+  hold_temp_f: string;
+}): string[] {
+  const out: string[] = [];
+  for (const w of p.weighed) if (!(parseKeypadNumber(w.value) > 0)) out.push(`Enter the final weight for ${w.label}`);
+  const n = parseKeypadNumber(p.packages);
+  if (!(Number.isInteger(n) && n >= 1 && n <= MAX_PACKAGES)) {
+    out.push(p.live_animal ? 'Enter how many animals are going out' : 'Enter how many sealed packages are going out');
+  }
+  if (p.requires_cold_chain) {
+    const t = parseKeypadNumber(p.hold_temp_f);
+    if (Number.isNaN(t)) out.push('Log the cold-storage holding temperature (°F)');
+    else if (t > MAX_COLD_CHAIN_TEMP_F) out.push(`Chill to ${MAX_COLD_CHAIN_TEMP_F}°F or below before pickup`);
+  }
+  return out;
+}
+
 // --- Gemma cross-check -----------------------------------------------------------------------
 
 /** What Gemma 4 E2B returns for the one pickup photo. The app recomputes the verdict from these fields. */

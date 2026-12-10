@@ -2,10 +2,13 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { Linking, Platform } from 'react-native';
+import { getMockLocation, subscribeMockLocation } from './dev-location';
 
 export interface Fix { lat: number; lng: number; accuracy_m: number }
 
 export async function currentFix(): Promise<Fix> {
+  const mock = getMockLocation(); // dev builds only
+  if (mock) return { lat: mock.lat, lng: mock.lng, accuracy_m: 5 };
   const perm = await Location.requestForegroundPermissionsAsync();
   if (perm.status !== 'granted') throw new Error('Location permission is needed for this step');
   const p = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
@@ -19,6 +22,27 @@ export interface TelemetryFix extends Fix { speed_mph?: number; heading?: number
  * Foreground only: tracking with the screen off needs a development build with background location.
  */
 export async function watchFix(onFix: (f: TelemetryFix) => void): Promise<() => void> {
+  if (__DEV__) return watchFixDev(onFix);
+  return watchFixReal(onFix);
+}
+
+/** Dev builds: while a mock location is set it is sent every 7 s at driving speed and real fixes are dropped. */
+async function watchFixDev(onFix: (f: TelemetryFix) => void): Promise<() => void> {
+  const sendMock = () => {
+    const m = getMockLocation();
+    if (m) onFix({ lat: m.lat, lng: m.lng, accuracy_m: 5, speed_mph: 25 });
+  };
+  sendMock();
+  const timer = setInterval(sendMock, 7000);
+  const unsub = subscribeMockLocation(sendMock);
+  const stopReal = await watchFixReal((f) => { if (!getMockLocation()) onFix(f); }).catch((e) => {
+    if (!getMockLocation()) { clearInterval(timer); unsub(); throw e; }
+    return () => {};
+  });
+  return () => { clearInterval(timer); unsub(); stopReal(); };
+}
+
+async function watchFixReal(onFix: (f: TelemetryFix) => void): Promise<() => void> {
   const perm = await Location.requestForegroundPermissionsAsync();
   if (perm.status !== 'granted') throw new Error('Location permission is needed to share your trip');
   const sub = await Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 7000, distanceInterval: 10 }, (p) => {

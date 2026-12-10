@@ -7,6 +7,7 @@ import * as SecureStore from 'expo-secure-store';
 import * as TaskManager from 'expo-task-manager';
 import { Platform } from 'react-native';
 import { api } from './api';
+import { getMockLocation } from './dev-location';
 
 const TASK = 'harvestrun-trip-location';
 const ORDER_KEY = 'hr.trip.order';
@@ -15,6 +16,7 @@ const ORDER_KEY = 'hr.trip.order';
 if (Platform.OS !== 'web') {
   TaskManager.defineTask<{ locations: Location.LocationObject[] }>(TASK, async ({ data, error }) => {
     if (error || !data?.locations?.length) return;
+    if (getMockLocation()) return; // dev teleport is on: the foreground watcher sends the mock point
     const orderId = await SecureStore.getItemAsync(ORDER_KEY);
     if (!orderId) return;
     const p = data.locations[data.locations.length - 1];

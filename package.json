@@ -56,6 +56,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
+    "dev": "node scripts/dev-web.mjs",
     "lint": "expo lint",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -68,7 +69,8 @@
     "test:integration": "vitest run tests/integration",
     "secret-scan": "node scripts/secret-scan.mjs --staged",
     "ship": "node scripts/ship.mjs",
-    "prepare": "node -e \"try{require('child_process').execSync('git config core.hooksPath .githooks',{stdio:'ignore'})}catch{}\""
+    "prepare": "node -e \"try{require('child_process').execSync('git config core.hooksPath .githooks',{stdio:'ignore'})}catch{}\"",
+    "e2e:orders": "node scripts/e2e-open-orders.mjs"
   },
   "private": true
 }

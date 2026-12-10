@@ -134,14 +134,16 @@ export function PhoneVerify({ phone, onDone }: { phone: string | null; onDone: (
   const [number, setNumber] = useState(phone ?? '');
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState('');
+  const [devCode, setDevCode] = useState<string | null>(null);
   const { run, busy, error } = useAction();
   return (
     <View style={{ gap: 8 }}>
       <Field label="Mobile number" value={number} onChangeText={setNumber} keyboardType="phone-pad" placeholder="+15555550123" />
       <Button title={sent ? 'Send a new code' : 'Text me a code'} variant={sent ? 'secondary' : 'primary'} busy={busy === 'send'} disabled={!/^\+[1-9]\d{7,14}$/.test(number)}
-        onPress={() => run('send', async () => { await api.post('/api/auth/request-phone-code', { phone: number }); setSent(true); })} />
+        onPress={() => run('send', async () => { const r = await api.post<{ dev_code?: string }>('/api/auth/request-phone-code', { phone: number }); setDevCode(r.dev_code ?? null); setSent(true); })} />
       {sent ? (
         <>
+          {devCode ? <P small muted>🧪 Dev code (texts are not delivered from this server): {devCode}</P> : null}
           <Field label="6-digit code" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} maxLength={6} keyboardType="number-pad" />
           <Button title="Verify" busy={busy === 'verify'} disabled={code.length !== 6} onPress={() => run('verify', async () => { await api.post('/api/auth/verify-phone', { code }); await onDone(); })} />
         </>
