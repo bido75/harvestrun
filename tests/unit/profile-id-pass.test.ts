@@ -30,9 +30,18 @@ describe('pass wording and IDs', () => {
 
 describe('worker gate', () => {
   it('unlocks only with Checkr clear, licence, insurance and payouts', () => {
-    expect(workerGate(cleared, TODAY)).toEqual({ unlocked: true, ring: 'active', missing: [] });
+    expect(workerGate(cleared, TODAY)).toEqual({ unlocked: true, ring: 'active', missing: [], provisional: false });
     expect(workerGate({ ...cleared, payouts_enabled: false }, TODAY)).toMatchObject({ unlocked: false, ring: 'pending', missing: ['Stripe Connect payouts verified'] });
     expect(workerGate({ ...cleared, background_status: 'pending' }, TODAY).ring).toBe('pending');
+  });
+  it('unlocks a new worker provisionally while the background check is not needed yet', () => {
+    for (const background_status of ['not_started', 'invitation_sent', 'pending']) {
+      expect(workerGate({ ...cleared, background_status, background_provisional: true }, TODAY)).toEqual({ unlocked: true, ring: 'active', missing: [], provisional: true });
+    }
+    // An adverse report is never provisional.
+    expect(workerGate({ ...cleared, background_status: 'consider', background_provisional: true }, TODAY)).toMatchObject({ unlocked: false, ring: 'suspended', provisional: false });
+    // Past the threshold the pass needs the check again.
+    expect(workerGate({ ...cleared, background_status: 'not_started', background_provisional: false }, TODAY).missing).toEqual(['Checkr background check is clear']);
   });
   it('goes red for suspended, adverse or expired documents', () => {
     expect(workerGate({ ...cleared, insurance_expires_at: '2026-12-07' }, TODAY).ring).toBe('suspended');

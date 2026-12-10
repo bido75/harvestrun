@@ -55,7 +55,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await sql("update compliance_settings set background_check_policy = 'home_delivery_and_high_risk'");
+  await sql("update compliance_settings set background_check_policy = 'home_delivery_and_high_risk', background_check_after_gigs = 10");
   await sql("update legal_documents set enforced = false where version = '2026-12-draft-1'");
   await pool().end().catch(() => {});
 });
@@ -121,25 +121,50 @@ describe('claim gate and the background check policy', () => {
     expect(c.status, JSON.stringify(c.json)).toBe(200);
   });
 
-  it('keeps the background check for deliveries, and the driving documents too', async () => {
-    const [{ reason }] = await sql("select app.worker_tier_block_reason($1, 'delivery', '{}') as reason", [W.fresh]);
-    expect(reason).toBe('Your background check is not clear yet');
-    await sql("update worker_profiles set background_status = 'clear' where user_id = $1", [W.fresh]);
-    const [{ reason: r2 }] = await sql("select app.worker_tier_block_reason($1, 'delivery', '{}') as reason", [W.fresh]);
-    expect(r2).toBe('Delivery gigs need an approved driver\'s licence and auto insurance');
-    await sql("update worker_profiles set background_status = 'not_started' where user_id = $1", [W.fresh]);
+  it('lets a new Approved Worker deliver before the background check and needs it after the threshold; driving documents always', async () => {
+    const reason = async () => (await sql("select app.worker_tier_block_reason($1, 'delivery', '{}') as reason", [W.fresh]))[0].reason;
+    // No background check yet and 0 gigs: the only thing missing for deliveries is the driving documents.
+    expect(await reason()).toBe('Delivery gigs need an approved driver\'s licence and auto insurance');
+    await sql("update worker_profiles set completed_gigs = 9 where user_id = $1", [W.fresh]);
+    expect(await reason()).toBe('Delivery gigs need an approved driver\'s licence and auto insurance');
+    await sql("update worker_profiles set completed_gigs = 10 where user_id = $1", [W.fresh]);
+    expect(await reason()).toBe('You have completed 10 gigs. Finish your background check to keep taking these gigs (needed after 10)');
+    // Livestock hauls need the check from the first gig.
+    await sql("update worker_profiles set completed_gigs = 0 where user_id = $1", [W.fresh]);
+    expect((await sql("select app.worker_tier_block_reason($1, 'livestock_haul', '{}') as reason", [W.fresh]))[0].reason).toBe('Your background check is not clear yet');
+    await sql("update worker_profiles set background_status = 'clear', completed_gigs = 10 where user_id = $1", [W.fresh]);
+    expect(await reason()).toBe('Delivery gigs need an approved driver\'s licence and auto insurance');
+    await sql("update worker_profiles set background_status = 'not_started', completed_gigs = 0 where user_id = $1", [W.fresh]);
   });
 
-  it('follows the policy switch, which only compliance can change', async () => {
+  it('lets a Tier 2 worker go online without a background check', async () => {
+    const r = await step('online', T.fresh, { online: true });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    await step('online', T.fresh, { online: false });
+  });
+
+  it('follows the policy switch and the gig threshold, which only compliance can change', async () => {
     const denied = await call(adminRoute.POST, 'POST', '/api/admin/background-policy', { token: T.fresh, params: { view: 'background-policy' }, body: { policy: 'all_paid_gigs', reason_code: 'policy_change' } });
     expect(denied.status).toBe(403);
     expect((await adminPost('background-policy', { policy: 'all_paid_gigs', reason_code: 'nope' })).status).toBe(422);
     expect((await adminPost('background-policy', { policy: 'all_paid_gigs', reason_code: 'policy_change', note: 'test' })).status).toBe(200);
-    const blocked = await canWorkerClaimGig(W.fresh, { type: 'shift', id: SHIFT.b });
-    expect(blocked).toEqual({ allowed: false, reason: 'Your background check is not clear yet' });
+    // Progressive even under all_paid_gigs: a new worker keeps working until the threshold.
+    expect(await canWorkerClaimGig(W.fresh, { type: 'shift', id: SHIFT.b })).toEqual({ allowed: true, reason: null });
+    await sql("update worker_profiles set completed_gigs = 10 where user_id = $1", [W.fresh]);
+    expect(await canWorkerClaimGig(W.fresh, { type: 'shift', id: SHIFT.b }))
+      .toEqual({ allowed: false, reason: 'You have completed 10 gigs. Finish your background check to keep taking these gigs (needed after 10)' });
+    await sql("update worker_profiles set completed_gigs = 0 where user_id = $1", [W.fresh]);
+    // Threshold 0 = the check is needed before the first gig.
+    expect((await adminPost('background-after-gigs', { gigs: 0, reason_code: 'nope' })).status).toBe(422);
+    expect((await adminPost('background-after-gigs', { gigs: 0, reason_code: 'policy_change' })).status).toBe(200);
+    expect(await canWorkerClaimGig(W.fresh, { type: 'shift', id: SHIFT.b })).toEqual({ allowed: false, reason: 'Your background check is not clear yet' });
+    expect((await adminPost('background-after-gigs', { gigs: 10, reason_code: 'policy_change' })).status).toBe(200);
     expect((await adminPost('background-policy', { policy: 'home_delivery_and_high_risk', reason_code: 'policy_change' })).status).toBe(200);
     expect(await canWorkerClaimGig(W.fresh, { type: 'shift', id: SHIFT.b })).toEqual({ allowed: true, reason: null });
     expect((await sql("select count(*)::int n from admin_audit_logs where action_type = 'compliance.background_policy'"))[0].n).toBe(2);
+    expect((await sql("select count(*)::int n from admin_audit_logs where action_type = 'compliance.background_after_gigs'"))[0].n).toBe(2);
+    const st = await compliance('status', T.fresh);
+    expect(st.json).toMatchObject({ background_check_after_gigs: 10, gigs_before_background_check: 10 });
   });
 
   it('shows the compliance reason on the shift board', async () => {

@@ -5,14 +5,21 @@
 // Tier 1 "Identity Verified": who the person is.
 // Tier 2 "Approved Worker":   everything needed before the first paid gig (tax, payouts, safety, agreements,
 //                             one approved work track). No criminal background check is part of Tier 2.
-// Tier 3 "Trusted Worker":    10 completed gigs or $1,000 earned, in clean standing. Unlocks equipment gigs.
-// Background checks are required per gig kind by the platform policy (compliance_settings), not per tier.
+// Tier 3 "Trusted Worker":    10 completed gigs or $1,000 earned, a clear background check, in clean standing.
+//                             Unlocks equipment gigs.
+// Background checks are progressive (founder rule, 2026-12-10): nobody waits on a check to start working.
+// An Approved Worker takes standard deliveries and farm shifts right away. Once they have completed
+// `background_check_after_gigs` gigs (compliance_settings, default 10), the gig kinds the policy covers need a
+// clear check to keep going, and the check is part of Tier 3. High-risk kinds (livestock hauls, equipment) still
+// need the check from the first gig.
 
 export const TIER3_GIGS = 10;
 export const TIER3_EARNINGS_CENTS = 100_000;
 /** Strikes at or above this number cost clean standing (and with it the Trusted Worker badge). */
 export const MAX_STRIKES_FOR_CLEAN_STANDING = 3;
 export const MIN_WORKER_AGE = 18;
+/** Completed gigs a worker may do before the background check is needed for policy-covered gig kinds. */
+export const DEFAULT_BACKGROUND_CHECK_AFTER_GIGS = 10;
 
 export const TIER_BADGES = ['Identity Verified', 'Approved Worker', 'Trusted Worker'] as const;
 export type TierBadge = (typeof TIER_BADGES)[number];
@@ -117,6 +124,7 @@ export function evaluateTiers(s: WorkerComplianceSnapshot, today: string): TierE
   const t3: string[] = [];
   if (!tier2.met) t3.push('Finish Tier 2 (Approved Worker)');
   if (!eligibleBy) t3.push(`${TIER3_GIGS} completed gigs or $${TIER3_EARNINGS_CENTS / 100} earned`);
+  if (s.background_status !== 'clear') t3.push('Background check clear');
   if (!cleanStanding(s)) t3.push('Clean standing (no open review, suspension or 3+ strikes)');
   const tier3: Tier3Result = {
     met: !t3.length, missing: t3, eligible_by: eligibleBy,
@@ -140,10 +148,33 @@ export type BackgroundPolicy = (typeof BACKGROUND_POLICIES)[number];
 /** Chosen by the founder on 2026-12-08: deliveries to homes and high-risk gigs keep the check. */
 export const DEFAULT_BACKGROUND_POLICY: BackgroundPolicy = 'home_delivery_and_high_risk';
 
-export function backgroundCheckRequired(policy: BackgroundPolicy, kind: GigKind) {
-  if (policy === 'all_paid_gigs') return true;
-  if (policy === 'home_delivery_and_high_risk') return kind !== 'farm_shift';
-  return kind === 'livestock_haul' || kind === 'equipment';
+/** Gig kinds that need the background check from the first gig, whatever the worker's history. */
+export const HIGH_RISK_KINDS: ReadonlySet<GigKind> = new Set(['livestock_haul', 'equipment']);
+
+/**
+ * Whether this gig needs a clear background check. The policy decides which kinds are covered at all; covered
+ * kinds that are not high risk only need it once the worker has `completedGigs >= afterGigs`.
+ * Called with two arguments it answers for a worker past the threshold (the policy alone).
+ */
+export function backgroundCheckRequired(policy: BackgroundPolicy, kind: GigKind, completedGigs = Number.POSITIVE_INFINITY, afterGigs = 0) {
+  const covered = policy === 'all_paid_gigs' ? true
+    : policy === 'home_delivery_and_high_risk' ? kind !== 'farm_shift'
+      : HIGH_RISK_KINDS.has(kind);
+  if (!covered) return false;
+  if (HIGH_RISK_KINDS.has(kind)) return true;
+  return completedGigs >= afterGigs;
+}
+
+/** Mirrors the wording in app.worker_tier_block_reason (migration 0023). */
+export function backgroundBlockMessage(kind: GigKind, completedGigs: number, afterGigs: number, grace = false) {
+  if (grace || HIGH_RISK_KINDS.has(kind) || afterGigs <= 0) return 'Your background check is not clear yet';
+  return `You have completed ${completedGigs} gigs. Finish your background check to keep taking these gigs (needed after ${afterGigs})`;
+}
+
+/** Gigs left before standard deliveries need the background check; null once the check is clear. */
+export function gigsBeforeBackgroundCheck(s: Pick<WorkerComplianceSnapshot, 'completed_gigs' | 'background_status'>, afterGigs: number) {
+  if (s.background_status === 'clear') return null;
+  return Math.max(0, afterGigs - s.completed_gigs);
 }
 
 /** Gigs that put the worker behind the wheel with a customer's goods. */
@@ -163,15 +194,18 @@ export function gigKindForShift(s: { task_type: string; requires_equipment?: boo
  * The compliance part of "can this worker claim this gig" (role gear like coolers and vehicles is checked
  * by the existing guardrails). Mirrors app.worker_tier_block_reason. Null when allowed.
  */
-export function tierGateReason(p: { snapshot: WorkerComplianceSnapshot; tiers: TierEvaluation; kind: GigKind; policy: BackgroundPolicy }): string | null {
+export function tierGateReason(p: { snapshot: WorkerComplianceSnapshot; tiers: TierEvaluation; kind: GigKind; policy: BackgroundPolicy; backgroundAfterGigs?: number }): string | null {
   const { snapshot: s, tiers, kind, policy } = p;
+  const afterGigs = p.backgroundAfterGigs ?? DEFAULT_BACKGROUND_CHECK_AFTER_GIGS;
   if (s.account_suspended) return 'Your account is suspended pending a compliance review';
   if (!s.contractor_agreement) return 'Accept the independent contractor agreement first';
   if (s.outstanding_agreements.length) return `Accept the updated agreements first: ${s.outstanding_agreements.join(', ')}`;
   // Legacy grace keeps the old rules (background clear for every paid gig) instead of Tier 2, never fewer checks.
   const grace = tiers.grace.active;
   if (!tiers.tier2.met && !grace) return `Approved Worker (Tier 2) needed: ${tiers.tier2.missing[0]}`;
-  if ((grace || backgroundCheckRequired(policy, kind)) && s.background_status !== 'clear') return 'Your background check is not clear yet';
+  if ((grace || backgroundCheckRequired(policy, kind, s.completed_gigs, afterGigs)) && s.background_status !== 'clear') {
+    return backgroundBlockMessage(kind, s.completed_gigs, afterGigs, grace);
+  }
   if (DRIVING_KINDS.has(kind)) {
     if (s.driving_suspended) return 'Driving gigs are paused: update your auto insurance or driver\'s licence';
     if (!grace && (!s.license_ok || !s.insurance_ok)) return 'Delivery gigs need an approved driver\'s licence and auto insurance';

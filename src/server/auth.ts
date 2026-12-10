@@ -41,14 +41,20 @@ export function validatePasswordStrength(pw: string): string | null {
 // ---------------------------------------------------------------------------
 const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64url');
 
-export function signAccessToken(userId: string, sessionId: string, now = Math.floor(Date.now() / 1000)) {
+/**
+ * Informational claims carried in the access token so the app can render state without a round trip.
+ * They never authorize anything on the server: authenticate() re-reads the session and user row on every request.
+ */
+export interface AccessClaims { phone_verified?: boolean }
+
+export function signAccessToken(userId: string, sessionId: string, now = Math.floor(Date.now() / 1000), claims: AccessClaims = {}) {
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const payload = b64url(JSON.stringify({ sub: userId, sid: sessionId, iat: now, exp: now + ACCESS_TTL_S, iss: 'harvestrun' }));
+  const payload = b64url(JSON.stringify({ sub: userId, sid: sessionId, iat: now, exp: now + ACCESS_TTL_S, iss: 'harvestrun', ...claims }));
   const sig = createHmac('sha256', requireAuthSecret()).update(`${header}.${payload}`).digest('base64url');
   return `${header}.${payload}.${sig}`;
 }
 
-export function verifyAccessToken(token: string): { sub: string; sid: string; exp: number } | null {
+export function verifyAccessToken(token: string): ({ sub: string; sid: string; exp: number } & AccessClaims) | null {
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const expected = createHmac('sha256', requireAuthSecret()).update(`${parts[0]}.${parts[1]}`).digest();
@@ -64,6 +70,17 @@ export function verifyAccessToken(token: string): { sub: string; sid: string; ex
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/** Current claims for a user, read inside the caller's transaction so a just-committed change is included. */
+export async function claimsFor(c: Db, userId: string): Promise<AccessClaims> {
+  const r = await one<{ phone_verified: boolean }>(c, 'select phone_verified_at is not null as phone_verified from users where id = $1', [userId]);
+  return { phone_verified: !!r?.phone_verified };
+}
+
+/** A fresh access token for an existing session (after a verification changed the user's claims). */
+export async function reissueAccessToken(c: Db, userId: string, sessionId: string): Promise<{ access_token: string; expires_in: number }> {
+  return { access_token: signAccessToken(userId, sessionId, undefined, await claimsFor(c, userId)), expires_in: ACCESS_TTL_S };
+}
 
 // ---------------------------------------------------------------------------
 // Sessions
@@ -92,7 +109,7 @@ export async function createSession(c: Db, userId: string, meta: { ip?: string; 
      values ($1, $2, $3, $4, $5, now() + make_interval(days => $6)) returning id`,
     [userId, sha256(refresh), meta.ip ?? null, meta.userAgent?.slice(0, 300) ?? null, deviceId, REFRESH_TTL_DAYS],
   );
-  return { access_token: signAccessToken(userId, s!.id), refresh_token: `${s!.id}.${refresh}`, expires_in: ACCESS_TTL_S };
+  return { access_token: signAccessToken(userId, s!.id, undefined, await claimsFor(c, userId)), refresh_token: `${s!.id}.${refresh}`, expires_in: ACCESS_TTL_S };
 }
 
 /** Rotate a refresh token. Reuse of an old token revokes the whole session (theft detection). */
@@ -112,7 +129,7 @@ export async function refreshSession(refreshToken: string): Promise<SessionToken
     }
     const next = randomBytes(32).toString('base64url');
     await c.query('update sessions set refresh_hash = $2, last_used_at = now() where id = $1', [sid, sha256(next)]);
-    return { access_token: signAccessToken(s.user_id, sid), refresh_token: `${sid}.${next}`, expires_in: ACCESS_TTL_S };
+    return { access_token: signAccessToken(s.user_id, sid, undefined, await claimsFor(c, s.user_id)), refresh_token: `${sid}.${next}`, expires_in: ACCESS_TTL_S };
   });
   if (!out) throw unauthorized('Session expired, sign in again');
   return out;
@@ -170,6 +187,8 @@ export interface AuthContext {
   email: string;
   fullName: string;
   roles: Set<UserRole>;
+  /** Read from the database on every request (the token claim is only a hint for the app). */
+  phoneVerified: boolean;
 }
 
 export async function authenticate(request: Request): Promise<AuthContext | null> {
@@ -179,9 +198,9 @@ export async function authenticate(request: Request): Promise<AuthContext | null
   const claims = verifyAccessToken(token);
   if (!claims) throw unauthorized('Session expired, sign in again');
   return asService(async (c) => {
-    const rows = await many<{ email: string; full_name: string; is_suspended: boolean; role: UserRole | null; revoked_at: string | null }>(
+    const rows = await many<{ email: string; full_name: string; is_suspended: boolean; phone_verified: boolean; role: UserRole | null; revoked_at: string | null }>(
       c,
-      `select u.email, u.full_name, u.is_suspended, r.role, s.revoked_at
+      `select u.email, u.full_name, u.is_suspended, u.phone_verified_at is not null as phone_verified, r.role, s.revoked_at
          from sessions s join users u on u.id = s.user_id
          left join user_roles r on r.user_id = u.id
         where s.id = $1 and s.user_id = $2`,
@@ -195,6 +214,7 @@ export async function authenticate(request: Request): Promise<AuthContext | null
       email: rows[0].email,
       fullName: rows[0].full_name,
       roles: new Set(rows.map((r) => r.role).filter(Boolean) as UserRole[]),
+      phoneVerified: rows[0].phone_verified,
     };
   });
 }

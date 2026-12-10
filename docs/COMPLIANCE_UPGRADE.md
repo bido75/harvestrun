@@ -31,7 +31,18 @@ The database claim guards read the cache through `app.worker_tier_block_reason`,
 - `all_paid_gigs`: the old behaviour.
 - `high_risk_only`: livestock and equipment only.
 
-The Digital ID Pass rules are unchanged.
+### Progressive unlock (migration 0023)
+
+The check is never a day-one blocker for standard work. An Approved Worker (Tier 2) can go online and take deliveries,
+pick-and-deliver gigs and farm shifts right away. For the gig kinds the policy covers, a clear check is needed once the
+worker has completed `compliance_settings.background_check_after_gigs` gigs (default 10, the same number that unlocks
+Trusted Worker). A clear check is also part of Tier 3, so it is what unlocks the next level. Livestock hauls and equipment
+gigs still need it from the first gig. `0` restores "check before the first gig". Admins change the number in
+Admin → Workers → Agreements & policy (reason code and step-up required).
+
+Going online, the shift-escalation push and admin force-assign now use the same tier gate instead of a blanket
+"background clear" rule. The Digital ID Pass unlocks during the window with the label "ACTIVE • NEW WORKER";
+after the threshold it needs the clear check again, and a "consider" or "suspended" report always locks it.
 
 ## Legacy grace period
 

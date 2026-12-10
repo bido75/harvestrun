@@ -77,7 +77,7 @@ export function mfaTicket(userId: string, nowS = Math.floor(Date.now() / 1000)) 
   return `mfa.${body}.${createHmac('sha256', key('mfa-ticket')).update(body).digest('base64url')}`;
 }
 
-function readTicket(ticket: string): string | null {
+export function readMfaTicket(ticket: string): string | null {
   const [p, body, sig] = ticket.split('.');
   if (p !== 'mfa' || !body || !sig) return null;
   const want = Buffer.from(createHmac('sha256', key('mfa-ticket')).update(body).digest('base64url'));
@@ -89,7 +89,7 @@ function readTicket(ticket: string): string | null {
 
 /** Second step of sign-in: ticket plus a current code. Creates the session on success. */
 export async function completeMfaLogin(ticket: string, code: string, meta: { ip: string; userAgent?: string; deviceId?: string }): Promise<SessionTokens> {
-  const userId = readTicket(ticket);
+  const userId = readMfaTicket(ticket);
   if (!userId) throw unauthorized('Sign in again');
   const row = await loadRow(userId);
   if (!row?.totp_enabled_at || !row.totp_secret_enc) throw unauthorized('Sign in again');

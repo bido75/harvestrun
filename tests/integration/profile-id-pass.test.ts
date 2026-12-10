@@ -87,7 +87,10 @@ describe('Digital ID Pass', () => {
     expect(r.json.pass.unlocked).toBe(false);
     expect(r.json.qr).toBeNull();
     expect(r.json.pass.ring).toBe('pending');
-    expect(r.json.pass.missing).toEqual(['Checkr background check is clear', 'Auto insurance approved and in date']);
+    // A new worker (under the gig threshold) isn't held back by a background check that is still running.
+    expect(r.json.pass.missing).toEqual(['Auto insurance approved and in date']);
+    await sql('update worker_profiles set completed_gigs = 10 where user_id = $1', [w.id]);
+    expect((await pass(w.token, 'gig_worker')).json.pass.missing).toEqual(['Checkr background check is clear', 'Auto insurance approved and in date']);
     // An expired, previously approved insurance turns the ring red.
     await sql("update worker_profiles set background_status = 'clear', insurance_status = 'approved', insurance_expires_at = current_date - 1 where user_id = $1", [w.id]);
     const r2 = await pass(w.token, 'gig_worker');

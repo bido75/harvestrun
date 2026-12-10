@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { Badge, Button, Card, Chip, Field, H1, H2, H3, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { api } from '@/lib/api';
-import { AgreementsStep, PhoneVerify, POLICY_TEXT, TierProgress } from '@/components/compliance';
+import { AgreementsStep, PhoneVerify, backgroundCheckLine, TierProgress } from '@/components/compliance';
 import { currentFix, locationPermission, pickDocument, takePhoto, takeSelfie } from '@/lib/device';
 import { inspectEquipmentPhoto, type InspectionOutcome } from '@/lib/ai/vision';
 import { openHosted, useAction } from '@/lib/hooks';
@@ -315,7 +315,7 @@ function WorkerSteps({ me, act, busy }: StepProps) {
           onPress={() => act('dd', () => api.post('/api/onboarding/driver-docs', dd))} />
       </Step>
       <Step n={13} title="Background check (Checkr)" done={o.steps.background ? true : o.steps.background_status.replace('_', ' ')}>
-        <P small muted>{tiers ? POLICY_TEXT[tiers.background_check_policy] : ''}</P>
+        <P small muted>{tiers ? backgroundCheckLine(tiers) : ''}</P>
         <P small muted>{{
           not_started: 'Checkr runs the check. You enter your SSN and consent on Checkr\'s secure page, not in HarvestRun.',
           invitation_sent: 'Finish the Checkr form. Come back here when you are done.',

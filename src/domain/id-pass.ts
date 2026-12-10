@@ -71,6 +71,11 @@ export interface WorkerGateInput {
   driving_suspended_at: string | null;
   payouts_enabled: boolean;
   account_suspended: boolean;
+  /**
+   * The worker is inside the progressive background-check window (fewer completed gigs than the threshold), so a
+   * check that is not started or still running does not lock the pass. A "consider" or "suspended" report still does.
+   */
+  background_provisional?: boolean;
 }
 
 const unexpired = (d: string | null, today: string) => !d || String(d).slice(0, 10) >= today;
@@ -79,10 +84,11 @@ const unexpired = (d: string | null, today: string) => !d || String(d).slice(0, 
  * The partner pass unlocks only when Checkr is clear, the driver's licence and auto insurance are
  * approved and in date, and Stripe Connect payouts are enabled. `missing` lists what is left, in order.
  */
-export function workerGate(w: WorkerGateInput | null, today: string): { unlocked: boolean; ring: Ring; missing: string[] } {
-  if (!w) return { unlocked: false, ring: 'pending', missing: ['Finish gig worker onboarding'] };
+export function workerGate(w: WorkerGateInput | null, today: string): { unlocked: boolean; ring: Ring; missing: string[]; provisional: boolean } {
+  if (!w) return { unlocked: false, ring: 'pending', missing: ['Finish gig worker onboarding'], provisional: false };
   const missing: string[] = [];
-  if (w.background_status !== 'clear') missing.push('Checkr background check is clear');
+  const provisional = !!w.background_provisional && w.background_status !== 'clear' && !['consider', 'suspended'].includes(w.background_status ?? '');
+  if (w.background_status !== 'clear' && !provisional) missing.push('Checkr background check is clear');
   const licenceOk = w.license_status === 'approved' && unexpired(w.license_expires_at, today);
   const insuranceOk = w.insurance_status === 'approved' && unexpired(w.insurance_expires_at, today);
   if (!licenceOk) missing.push("Driver's licence approved and in date");
@@ -96,7 +102,7 @@ export function workerGate(w: WorkerGateInput | null, today: string): { unlocked
     || w.license_status === 'rejected' || w.insurance_status === 'rejected';
   if (w.account_suspended) missing.unshift('Account is suspended');
   const unlocked = !missing.length;
-  return { unlocked, ring: unlocked ? 'active' : hardStop ? 'suspended' : 'pending', missing };
+  return { unlocked, ring: unlocked ? 'active' : hardStop ? 'suspended' : 'pending', missing, provisional: unlocked && provisional };
 }
 
 export interface FarmGateInput {

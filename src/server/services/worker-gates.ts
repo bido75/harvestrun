@@ -2,7 +2,7 @@
 // flags (and badges) fresh, answers "can this worker claim this gig", and records legal agreement acceptances.
 // The rules themselves live in src/domain/worker-gates.ts; the database enforces the claim gate atomically.
 import {
-  BACKGROUND_POLICIES, evaluateTiers, requiredDocKeys, US_STATE_CODES,
+  BACKGROUND_POLICIES, DEFAULT_BACKGROUND_CHECK_AFTER_GIGS, evaluateTiers, gigsBeforeBackgroundCheck, requiredDocKeys, US_STATE_CODES,
   type AgreementRole, type BackgroundPolicy, type TierEvaluation, type WorkerComplianceSnapshot,
 } from '@/domain/worker-gates';
 import { isReason, REASON_CODES } from '@/domain/admin';
@@ -144,8 +144,31 @@ export async function backgroundPolicy(c: Db): Promise<BackgroundPolicy> {
   return r?.background_check_policy ?? 'home_delivery_and_high_risk';
 }
 
+/** Completed gigs a worker may do before policy-covered (non high-risk) gigs need a clear background check. */
+export async function backgroundAfterGigs(c: Db): Promise<number> {
+  const r = await one<{ n: number }>(c, 'select background_check_after_gigs as n from compliance_settings where id');
+  return r?.n ?? DEFAULT_BACKGROUND_CHECK_AFTER_GIGS;
+}
+
 export function currentBackgroundPolicy() {
   return asService((c) => backgroundPolicy(c));
+}
+
+export function currentBackgroundAfterGigs() {
+  return asService((c) => backgroundAfterGigs(c));
+}
+
+export async function setBackgroundAfterGigs(adminId: string, gigs: number, p: { reason_code: string; note?: string | null }, ip: string) {
+  if (!Number.isInteger(gigs) || gigs < 0 || gigs > 1000) throw invalid('Use a whole number of gigs between 0 and 1000');
+  legalReason(p.reason_code);
+  return asService(async (c) => {
+    const before = await backgroundAfterGigs(c);
+    await c.query(`insert into compliance_settings (id, background_check_after_gigs, updated_by, updated_at) values (true, $1, $2, now())
+                   on conflict (id) do update set background_check_after_gigs = excluded.background_check_after_gigs, updated_by = excluded.updated_by, updated_at = now()`, [gigs, adminId]);
+    await adminAudit(c, { adminId, action: 'compliance.background_after_gigs', targetType: 'compliance_settings', targetId: 'background_check_after_gigs',
+      reasonCode: p.reason_code, note: p.note, prev: { gigs: before }, next: { gigs }, ip });
+    return { background_check_after_gigs: gigs };
+  }, adminId);
 }
 
 function legalReason(code: string) {
@@ -298,9 +321,13 @@ export async function tierSummaryIn(c: Db, workerId: string) {
   const s = await loadSnapshot(c, workerId);
   if (!s) return null;
   const t = evaluateTiers(s.snapshot, today());
+  const afterGigs = await backgroundAfterGigs(c);
   return {
     tier1: t.tier1, tier2: t.tier2, tier3: t.tier3, tracks: t.tracks, badges: t.badges, grace: t.grace,
     background_check_policy: await backgroundPolicy(c),
+    background_check_after_gigs: afterGigs,
+    /** Gigs left before standard deliveries need the check (null once it is clear). */
+    gigs_before_background_check: gigsBeforeBackgroundCheck(s.snapshot, afterGigs),
     outstanding_agreements: s.snapshot.outstanding_agreements,
   };
 }

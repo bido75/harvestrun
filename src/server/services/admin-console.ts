@@ -622,9 +622,15 @@ export async function forceAssignShift(adminId: string, shiftId: string, workerI
     if (!s) throw notFound('Shift');
     if (!['open', 'claimed'].includes(s.status)) throw conflict('Only shifts not yet started can be reassigned');
     if (workerId) {
-      const w = await one<{ background_status: string; farm_labor_approved: boolean; contractor_agreement_at: string | null; has_insulated_cooler: boolean }>(c,
-        'select background_status, farm_labor_approved, contractor_agreement_at, has_insulated_cooler from worker_profiles where user_id = $1', [workerId]);
-      if (!w || w.background_status !== 'clear' || !w.contractor_agreement_at) throw conflict('That worker has not finished onboarding');
+      // Same compliance gate a self-claim runs (tiers, agreements, progressive background check), not a blanket Checkr rule.
+      const w = await one<{ block: string | null; farm_labor_approved: boolean; contractor_agreement_at: string | null; has_insulated_cooler: boolean }>(c,
+        `select app.worker_tier_block_reason(w.user_id,
+                  case when s.requires_equipment then 'equipment' when s.task_type = 'hybrid_pick_deliver' then 'hybrid_pick_deliver' else 'farm_shift' end,
+                  array[(select state_code::text from farms where id = s.farm_id)]) as block,
+                w.farm_labor_approved, w.contractor_agreement_at, w.has_insulated_cooler
+           from worker_profiles w, farm_shifts s where w.user_id = $1 and s.id = $2`, [workerId, shiftId]);
+      if (!w || !w.contractor_agreement_at) throw conflict('That worker has not finished onboarding');
+      if (w.block) throw conflict(`That worker cannot take this shift: ${w.block}`);
       if (!w.farm_labor_approved) throw conflict('That worker is not approved for Farm Labor');
       if (s.requires_cooler_vehicle && !w.has_insulated_cooler) throw conflict('This shift needs a verified cooler vehicle');
       await c.query("update farm_shifts set worker_id = $2, status = 'claimed', claim_expires_at = greatest(start_time, now()) + interval '20 minutes', updated_at = now() where id = $1", [shiftId, workerId]);
