@@ -26,6 +26,9 @@ on:
         description: EXPO_PUBLIC_API_URL baked into the build (blank = sign-in screen only, no backend)
         default: ''
 
+permissions:
+  contents: read
+
 concurrency:
   group: ios-simulator-${{ github.ref }}
   cancel-in-progress: true
