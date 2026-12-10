@@ -120,7 +120,7 @@ export async function requestEmailVerify(userId: string) {
   if (!out) throw notFound('Account');
   if (out === 'verified') return { sent: false, already_verified: true };
   const sent = await sendEmail(out.email, 'Your HarvestRun verification code', `Your HarvestRun verification code is ${out.code}. It expires in 10 minutes.`);
-  return { sent: sent === 'sent', dev_code: env.devAuthCodes ? out.code : undefined };
+  return { sent: sent === 'sent', dev_code: env.devAuthCodes && sent !== 'sent' ? out.code : undefined };
 }
 
 export async function confirmEmailVerify(userId: string, code: string, ip: string) {

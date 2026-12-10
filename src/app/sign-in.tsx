@@ -66,7 +66,7 @@ export default function SignIn() {
                 {mode === 'reset' ? <Field label="New password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="new-password" /> : null}
               </>
             ) : null}
-            {devCode ? <Notice tone="amber">Development mode: your code is {devCode} (emails are off until RESEND_API_KEY is set).</Notice> : null}
+            {devCode ? <Notice tone="amber">Development mode: your code is {devCode} (the email did not go out, so the code is shown here).</Notice> : null}
             {info ? <Notice tone="green">{info}</Notice> : null}
             {error ? <Notice>{error}</Notice> : null}
 

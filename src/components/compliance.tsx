@@ -143,7 +143,7 @@ export function PhoneVerify({ phone, onDone }: { phone: string | null; onDone: (
         onPress={() => run('send', async () => { const r = await api.post<{ dev_code?: string }>('/api/auth/request-phone-code', { phone: number }); setDevCode(r.dev_code ?? null); setSent(true); })} />
       {sent ? (
         <>
-          {devCode ? <P small muted>🧪 Dev code (texts are not delivered from this server): {devCode}</P> : null}
+          {devCode ? <P small muted>🧪 Dev code (the text did not go out from this server): {devCode}</P> : null}
           <Field label="6-digit code" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} maxLength={6} keyboardType="number-pad" />
           <Button title="Verify" busy={busy === 'verify'} disabled={code.length !== 6} onPress={() => run('verify', async () => { await api.post('/api/auth/verify-phone', { code }); await onDone(); })} />
         </>
