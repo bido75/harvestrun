@@ -11,7 +11,7 @@ import { api, ApiError } from './api';
 import { deviceId } from './token-store';
 import { invalidateAll } from './use-api';
 
-export type QueueType = 'finalize_order_weight' | 'log_harvest_crates' | 'post_urgent_shift' | 'verify_cold_chain_temp' | 'clock_in' | 'clock_out' | 'deliver';
+export type QueueType = 'finalize_order_weight' | 'log_harvest_crates' | 'post_urgent_shift' | 'verify_cold_chain_temp' | 'clock_in' | 'clock_out' | 'deliver' | 'field_photo';
 export interface QueuedEvent { client_event_id: string; type: QueueType; payload: Record<string, unknown>; occurred_at: string; prev_hash: string | null; hash: string }
 export interface SyncResult { client_event_id: string; status: 'applied' | 'rejected' | 'conflict'; message: string; duplicate?: boolean; data?: unknown }
 

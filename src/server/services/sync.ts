@@ -10,6 +10,7 @@ import { handlingBlockReason } from '@/domain/pickup';
 import { asService, many, one } from '../db';
 import { HttpError } from '../errors';
 import { audit } from '../http';
+import { assertOwnUpload } from './uploads';
 import { notify } from './notify';
 import * as dispatch from './dispatch';
 import * as orders from './orders';
@@ -20,7 +21,7 @@ const CLOCK_SKEW_MS = 5 * 60_000;
 
 export const syncEvent = z.object({
   client_event_id: z.string().uuid(),
-  type: z.enum(['finalize_order_weight', 'log_harvest_crates', 'post_urgent_shift', 'verify_cold_chain_temp', 'clock_in', 'clock_out', 'deliver']),
+  type: z.enum(['finalize_order_weight', 'log_harvest_crates', 'post_urgent_shift', 'verify_cold_chain_temp', 'clock_in', 'clock_out', 'deliver', 'field_photo']),
   payload: z.record(z.string(), z.unknown()),
   occurred_at: z.string().datetime({ offset: true }),
   prev_hash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
@@ -36,6 +37,12 @@ const ctxSchemas = {
   post_urgent_shift: voiceTools.post_urgent_shift.extend({ farm_id: z.string().uuid(), wps_confirmed: z.literal(true), water_shade_confirmed: z.literal(true) }),
   verify_cold_chain_temp: voiceTools.verify_cold_chain_temp.extend({ order_id: z.string().uuid().optional() }),
 };
+
+/** A photo taken offline: the image is uploaded first (when there is signal), then this event links it to a shift or an order. */
+const fieldPhoto = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('harvest'), photo_upload_id: z.string().uuid(), shift_id: z.string().uuid().optional() }),
+  z.object({ kind: z.literal('pickup'), photo_upload_id: z.string().uuid(), order_id: z.string().uuid() }),
+]);
 
 type Outcome = { status: 'applied' | 'rejected' | 'conflict'; message: string; data?: unknown };
 
@@ -140,6 +147,32 @@ async function apply(userId: string, e: SyncEvent, ip: string): Promise<Outcome>
       const p = z.object({ order_id: z.string().uuid(), photo_upload_id: z.string().uuid() }).parse(e.payload);
       await dispatch.deliver(userId, p.order_id, { photo_upload_id: p.photo_upload_id }, ip);
       return { status: 'applied', message: 'Delivery recorded' };
+    }
+    case 'field_photo': {
+      const p = fieldPhoto.parse(e.payload);
+      if (p.kind === 'harvest') {
+        return asService(async (c) => {
+          await assertOwnUpload(c, userId, p.photo_upload_id, ['other']);
+          const s = await one<{ id: string; title: string; clock_in_at: Date | null; clock_out_at: Date | null; status: string; farm_labor_approved: boolean }>(c,
+            `select s.id, s.title, s.status, t.clock_in_at, t.clock_out_at, coalesce(w.farm_labor_approved, false) as farm_labor_approved
+               from farm_shifts s left join shift_timecards t on t.shift_id = s.id left join worker_profiles w on w.user_id = s.worker_id
+              where s.worker_id = $1 and s.status = 'in_progress' and ($2::uuid is null or s.id = $2) order by s.start_time desc limit 1`,
+            [userId, p.shift_id ?? null]);
+          if (!s) return { status: 'conflict', message: 'No shift in progress for this photo' } satisfies Outcome;
+          const blocked = handlingBlockReason({ farm_labor_approved: s.farm_labor_approved, clock_in_at: s.clock_in_at, clock_out_at: s.clock_out_at, shift_status: s.status });
+          if (blocked) return { status: 'rejected', message: blocked } satisfies Outcome;
+          await audit(c, userId, 'shift.photo_logged', 'farm_shift', s.id, { photo_upload_id: p.photo_upload_id, occurred_at: e.occurred_at, via: 'offline' }, ip);
+          return { status: 'applied', message: `Photo saved to ${s.title}`, data: { shift_id: s.id } } satisfies Outcome;
+        }, userId);
+      }
+      return asService(async (c) => {
+        await assertOwnUpload(c, userId, p.photo_upload_id, ['cooler_pickup']);
+        const o = await one<{ id: string; order_number: number }>(c, 'select id, order_number from orders where id = $1 and driver_id = $2', [p.order_id, userId]);
+        if (!o) return { status: 'conflict', message: 'That pickup is not yours' } satisfies Outcome;
+        await c.query("insert into order_events (order_id, type, actor_id, data) values ($1, 'pickup_photo', $2, $3)",
+          [o.id, userId, JSON.stringify({ photo_upload_id: p.photo_upload_id, occurred_at: e.occurred_at, via: 'offline' })]);
+        return { status: 'applied', message: `Pickup photo saved for order #${o.order_number}`, data: { order_id: o.id } } satisfies Outcome;
+      }, userId);
     }
     case 'verify_cold_chain_temp': {
       const p = ctxSchemas.verify_cold_chain_temp.parse(e.payload);
