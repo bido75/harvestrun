@@ -96,9 +96,15 @@ describe('two-step sign-in', () => {
     const before = await call(adminRoute.GET, 'GET', '/api/admin/users', { token: u.token, params: { view: 'users' } });
     expect(before.status).toBe(403);
     expect(before.json.error.code).toBe('two_step_required');
+    // /api/admin/me still answers, and says two-step is off, so the console can show the setup prompt instead of spinning.
+    const meBefore = await call(adminRoute.GET, 'GET', '/api/admin/me', { token: u.token, params: { view: 'me' } });
+    expect(meBefore.status).toBe(200);
+    expect(meBefore.json.two_step_on).toBe(false);
     const secret = (await act('mfa-enroll', u.token)).json.secret as string;
     expect((await act('mfa-confirm', u.token, { code: codeNow(secret) })).status).toBe(200);
     const after = await call(adminRoute.GET, 'GET', '/api/admin/users', { token: u.token, params: { view: 'users' } });
     expect(after.json.error?.code).not.toBe('two_step_required');
+    const meAfter = await call(adminRoute.GET, 'GET', '/api/admin/me', { token: u.token, params: { view: 'me' } });
+    expect(meAfter.json.two_step_on).toBe(true);
   });
 });

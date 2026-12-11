@@ -29,11 +29,14 @@ const requireReason = (group: ReasonGroup, code: string | null | undefined) => {
 // ---------------------------------------------------------------------------
 export async function me(ctx: AuthContext) {
   return asService(async (c) => {
-    const r = await one<{ sub_roles: string[]; step_up_at: Date | null }>(c,
+    const r = await one<{ sub_roles: string[]; step_up_at: Date | null; two_step_on: boolean }>(c,
       `select coalesce((select array_agg(sub_role order by sub_role) from admin_roles where user_id = $1), '{}') as sub_roles,
-              (select step_up_at from sessions where id = $2) as step_up_at`, [ctx.userId, ctx.sessionId]);
+              (select step_up_at from sessions where id = $2) as step_up_at,
+              coalesce((select totp_enabled_at is not null from users where id = $1), false) as two_step_on`, [ctx.userId, ctx.sessionId]);
     const until = r?.step_up_at ? new Date(new Date(r.step_up_at).getTime() + STEP_UP_TTL_MINUTES * 60_000) : null;
-    return { user_id: ctx.userId, full_name: ctx.fullName, email: ctx.email, sub_roles: r?.sub_roles ?? [], step_up_until: until && until > new Date() ? until.toISOString() : null };
+    return { user_id: ctx.userId, full_name: ctx.fullName, email: ctx.email, sub_roles: r?.sub_roles ?? [], step_up_until: until && until > new Date() ? until.toISOString() : null,
+      // Every other admin endpoint refuses until this is on (authorizeAdmin), so the console checks it up front.
+      two_step_on: !!r?.two_step_on };
   });
 }
 

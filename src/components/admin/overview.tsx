@@ -27,11 +27,11 @@ type Live = { orders: { id: string; status: string; farm_name: string; customer_
 const fileButton = (id: string | null) => (id ? <Button small variant="secondary" title="Open file" onPress={() => Linking.openURL(api.fileUrl(id))} /> : null);
 
 export function ReviewQueues() {
-  const { data } = useApi<Queues>('/api/admin/queues');
+  const { data, error: loadError } = useApi<Queues>('/api/admin/queues');
   const { run, busy, error } = useAdminAction();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [refund, setRefund] = useState<Record<string, string>>({});
-  if (!data) return <Loading />;
+  if (!data) return loadError ? <Notice>{loadError}</Notice> : <Loading />;
   const post = (k: string, action: string, body: object, idem = false) => run(k, () => api.post(`/api/admin/${action}`, body, idem ? newIdempotencyKey() : undefined));
   const total = data.compliance.length + data.coolers.length + data.labor.length + data.background.length + data.disputes.length + data.selfies.length + data.incidents.length;
   return (
@@ -165,10 +165,10 @@ export function ReviewQueues() {
 }
 
 export function LiveBoard() {
-  const { data } = useApi<Live>('/api/admin/live');
+  const { data, error: loadError } = useApi<Live>('/api/admin/live');
   const { run, busy, error } = useAdminAction();
   const [amount, setAmount] = useState<Record<string, string>>({});
-  if (!data) return <Loading />;
+  if (!data) return loadError ? <Notice>{loadError}</Notice> : <Loading />;
   return (
     <View style={{ gap: 12 }}>
       <Row wrap>

@@ -9,7 +9,7 @@ import { permissionsFor, REASON_CODES, SUB_ROLE_LABEL, type AdminPermission, typ
 import { api, ApiError } from '@/lib/api';
 import { invalidateAll, useApi } from '@/lib/use-api';
 
-export type AdminMe = { user_id: string; full_name: string; email: string; sub_roles: AdminSubRole[]; step_up_until: string | null };
+export type AdminMe = { user_id: string; full_name: string; email: string; sub_roles: AdminSubRole[]; step_up_until: string | null; two_step_on: boolean };
 
 export function useAdminMe() {
   const { data, error } = useApi<AdminMe>('/api/admin/me', 60_000);
