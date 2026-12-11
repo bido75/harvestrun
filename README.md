@@ -99,7 +99,8 @@ supabase/migrations/   0001 core (users, sessions, codes, uploads, audit, notifi
                        0006 AI engine · 0007–0009 MASTER_SPEC slices 1–3 · 0010 watchdog · 0011 cooler AI pre-screen
 supabase/seed.sql      idempotent demo data
 scripts/db.mjs         migrate | seed | reset
-scripts/cron.mjs       watchdog runner (npm run cron / cron:once)
+scripts/cron.mjs       scheduled-job runner (npm run cron / cron:once / cron:daily)
+scripts/check-production-env.mjs  production preflight (npm run check:prod)
 src/domain/            pure pricing, guardrails, geo (unit tested)
 src/server/            env, db (asUser/asService), auth, http (route wrapper), providers/, services/, realtime
 src/app/api/           API routes (see each file's header comment)
@@ -110,7 +111,10 @@ tests/unit, tests/integration
 ## Known limits
 - Needs an EAS development build (not Expo Go): background GPS while the app is closed, push on a real device, on-device Gemma (LiteRT).
   In Expo Go telemetry streams only while the app is open, and AI falls back to the server.
-- The watchdog is an HTTP cron (`npm run cron` or any scheduler calling `POST /api/v1/cron/watchdog` with `Authorization: Bearer $CRON_SECRET`).
+- Scheduled jobs are HTTP crons: the watchdog every 60 s, the compliance watchdog and retention review daily. Locally `npm run cron`;
+  in production a host scheduler. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
+- With `NODE_ENV=production` the API refuses to start on dev-grade settings (weak or missing `AUTH_SECRET`/`CRON_SECRET`,
+  ledger or test-mode payments, local-disk storage). See [docs/OPERATIONS.md](docs/OPERATIONS.md).
 - Live updates use a long-lived LISTEN connection, so host the API on a Node server (`npx expo export` + `expo-server`), not a
   serverless edge. On Supabase you can switch the client to Supabase Realtime instead; the tables are added to its publication.
 - Rate limits are in memory per server process; use Redis when running several instances.
