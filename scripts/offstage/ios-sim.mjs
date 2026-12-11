@@ -35,8 +35,10 @@ const log = (msg) => console.log(`[offstage ${((Date.now() - t0) / 1000).toFixed
 const summary = { device: DEVICE, runtime: RUNTIME, configuration: CONFIG, steps: [] }
 
 // Pack the working tree. .env* stays home: it holds secrets.
+// tar is called by absolute path (bsdtar ships in System32 on Windows 10+), never looked up through PATH.
+const TAR = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "/usr/bin/tar"
 const tgz = join(tmpdir(), `harvestrun-src-${process.pid}.tgz`)
-execFileSync("tar", ["-czf", tgz, "--exclude=.git", "--exclude=.env*", "--exclude=node_modules", "--exclude=ios", "--exclude=android",
+execFileSync(TAR, ["-czf", tgz, "--exclude=.git", "--exclude=.env*", "--exclude=node_modules", "--exclude=ios", "--exclude=android",
   "--exclude=.expo", "--exclude=.storage", "--exclude=dist", `--exclude=${OUT}`, "."], { env: { ...process.env, COPYFILE_DISABLE: "1" } })
 const archive = readFileSync(tgz)
 rmSync(tgz)
