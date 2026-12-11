@@ -110,7 +110,7 @@ export async function requestPhoneCode(userId: string, phone: string | undefined
     if (phone && phone !== u?.phone) {
       const taken = await one(c, 'select 1 from users where phone = $1 and id <> $2 and phone_verified_at is not null', [phone, userId]);
       if (taken) return 'taken' as const;
-      await c.query('update users set phone = $2, phone_verified_at = null, updated_at = now() where id = $1', [userId, phone]);
+      await c.query('update users set phone = $2, phone_verified_at = null, phone_verified_via = null, updated_at = now() where id = $1', [userId, phone]);
     }
     return { phone: target, code: await issueCode(c, { phone: target }, 'verify_phone') };
   });
@@ -124,7 +124,7 @@ export async function verifyPhone(userId: string, code: string) {
   const ok = await asService(async (c) => {
     const u = await one<{ phone: string | null }>(c, 'select phone from users where id = $1', [userId]);
     if (!u?.phone || !(await consumeCode(c, { phone: u.phone }, 'verify_phone', code))) return false;
-    await c.query('update users set phone_verified_at = now(), updated_at = now() where id = $1', [userId]);
+    await c.query("update users set phone_verified_at = now(), phone_verified_via = 'sms_code', updated_at = now() where id = $1", [userId]);
     await audit(c, userId, 'user.phone_verified', 'user', userId, {});
     return true;
   });

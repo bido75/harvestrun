@@ -49,7 +49,7 @@ const views: Record<string, ReturnType<typeof route<any, any>>> = {
   dispute: route({ admin: 'disputes.view', query: z.object({ id: zId }) }, ({ query }) => console_.disputeDetail(query.id)),
   'claim-packet': route({ admin: 'disputes.resolve', query: z.object({ id: zId }) }, ({ ctx, query, ip }) => console_.claimPacket(ctx.userId, query.id, ip)),
   legal: route({ admin: 'workers.screen' }, async () => ({ documents: await gates.legalDocumentList(), background_check_policy: await gates.currentBackgroundPolicy(),
-    auto_suspend_severe_reports: await incidents.autoSuspendPolicy() })),
+    background_check_after_gigs: await gates.currentBackgroundAfterGigs(), auto_suspend_severe_reports: await incidents.autoSuspendPolicy() })),
   'incident-detail': route({ admin: 'safety.respond', query: z.object({ id: zId }) }, ({ query }) => incidents.incidentDetail(query.id)),
   finance: route({ admin: 'finance.view', query: z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }) }, ({ query }) => console_.finance(query.days)),
 };
@@ -100,6 +100,8 @@ const actions: Record<string, ReturnType<typeof route<any, any>>> = {
     ({ ctx, body, ip }) => gates.setLegalDocumentEnforced(ctx.userId, body.document_id, body.enforced, body, ip)),
   'background-policy': route({ admin: 'compliance.legal', body: z.object({ policy: z.enum(BACKGROUND_POLICIES), reason_code: reason, note }) },
     ({ ctx, body, ip }) => gates.setBackgroundPolicy(ctx.userId, body.policy, body, ip)),
+  'background-after-gigs': route({ admin: 'compliance.legal', body: z.object({ gigs: z.number().int().min(0).max(1000), reason_code: reason, note }) },
+    ({ ctx, body, ip }) => gates.setBackgroundAfterGigs(ctx.userId, body.gigs, body, ip)),
   'run-compliance-watchdog': route({ admin: 'compliance.run_watchdog' }, async () => (await runComplianceWatchdog()) ?? { skipped: 'another run is in progress' }),
 
   // Dispatch

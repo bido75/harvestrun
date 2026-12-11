@@ -115,7 +115,8 @@ export async function escalateShifts() {
     for (const s of shifts) {
       const workers = await many<{ user_id: string }>(c,
         `select w.user_id from worker_profiles w join farms f on f.id = $1
-          where w.farm_labor_approved and w.background_status = 'clear' and not w.next_selfie_required
+          where w.farm_labor_approved and not w.next_selfie_required
+            and app.worker_tier_block_reason(w.user_id, 'farm_shift', array[f.state_code::text]) is null
             and w.current_location is not null and st_dwithin(w.current_location, f.location, $2)`,
         [s.farm_id, WATCHDOG.shiftEscalationRadiusMiles * 1609.344]);
       const mins = Math.max(0, Math.round((s.start_time.getTime() - Date.now()) / 60000));

@@ -355,7 +355,7 @@ export async function deactivateAccount(userId: string, p: { password?: string; 
   if (blockers.length) throw new HttpError(409, `Finish these first: ${blockers.join('; ')}`, 'conflict', { blockers });
   await asService(async (c) => {
     await c.query(
-      `update users set email = 'deleted+' || id || '@deleted.harvestrun.invalid', pending_email = null, phone = null, phone_verified_at = null,
+      `update users set email = 'deleted+' || id || '@deleted.harvestrun.invalid', pending_email = null, phone = null, phone_verified_at = null, phone_verified_via = null,
               full_name = 'Deleted user', password_hash = null, avatar_upload_id = null, pending_avatar_upload_id = null,
               is_suspended = true, deleted_at = now(), updated_at = now() where id = $1`, [userId]);
     await c.query('update sessions set revoked_at = now() where user_id = $1 and revoked_at is null', [userId]);

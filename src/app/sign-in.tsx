@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { View } from 'react-native';
+import { PhoneBackupSignIn } from '@/components/phone-backup';
 import { Badge, Button, Card, Chip, Field, H1, H3, Notice, P, Row, Screen, Segmented } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useSession, type Role } from '@/lib/session';
@@ -78,6 +79,7 @@ export default function SignIn() {
                     <Field label="6-digit code from your authenticator app" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={6} autoComplete="one-time-code" />
                     <Button title="Verify and sign in" busy={busy} disabled={code.length !== 6}
                       onPress={() => run(async () => signIn(await api.post<Tokens>('/api/auth/mfa-verify', { ticket: mfaTicket, code })))} />
+                    <PhoneBackupSignIn purpose="mfa_fallback" mfaTicket={mfaTicket} onSignedIn={signIn} />
                   </>
                 ) : (
                   <Button title="Sign in" busy={busy} disabled={!email || !password}
@@ -95,6 +97,7 @@ export default function SignIn() {
                 ? <Button title="Email me a sign-in code" busy={busy} disabled={!email} onPress={() => sendCode('login')} />
                 : <Button title="Sign in" busy={busy} disabled={code.length !== 6} onPress={() => run(async () => signIn(await api.post<Tokens>('/api/auth/verify-code', { email, code, purpose: 'login' })))} />
             ) : null}
+            {mode === 'code' ? <PhoneBackupSignIn purpose="recovery" onSignedIn={signIn} /> : null}
             {mode === 'reset' ? (
               !codeSent
                 ? <Button title="Email me a reset code" busy={busy} disabled={!email} onPress={() => sendCode('reset_password')} />

@@ -35,6 +35,8 @@ const authListeners = new Set<(signedIn: boolean) => void>();
 export const auth = {
   onChange(fn: (signedIn: boolean) => void) { authListeners.add(fn); return () => { authListeners.delete(fn); }; },
   accessToken: () => access,
+  /** Swap in a fresh access token for the same session (e.g. after a verification updated its claims). */
+  setAccess(token: string) { access = token; },
   async set(t: Tokens | null) {
     access = t?.access_token ?? null;
     await tokenStore.set(t?.refresh_token ?? null);

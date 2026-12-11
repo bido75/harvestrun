@@ -7,6 +7,7 @@ export const zFix = z.object({ lat: zLat, lng: zLng, accuracy_m: z.number().min(
 export const zMode = z.enum(['express_delivery', 'scheduled_batch', 'hybrid_pick_deliver']);
 export const zCategory = z.enum(['meat', 'produce', 'dairy', 'eggs', 'livestock']);
 export const zRole = z.enum(['customer', 'farmer', 'gig_worker']);
+export const zE164 = z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/, 'Use international format, e.g. +15555550101');
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optText = (max: number) => z.string().trim().max(max).nullish();
 
@@ -19,6 +20,22 @@ export const auth = {
   refresh: z.object({ refresh_token: z.string().min(20).max(400) }),
   requestPhoneCode: z.object({ phone: z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/, 'Use international format, e.g. +15555550101').optional() }),
   verifyPhone: z.object({ code: z.string().regex(/^\d{6}$/) }),
+  otpFallbackStart: z.object({
+    phone: zE164,
+    purpose: z.enum(['onboarding', 'phone_change', 'recovery', 'mfa_fallback']),
+    // firebase_phone: the app sends the text with Firebase; this call only checks eligibility and rate limits.
+    provider: z.enum(['twilio_verify', 'firebase_phone']).default('twilio_verify'),
+    channel: z.enum(['sms', 'call']).default('sms'),
+    mfa_ticket: z.string().min(10).max(2000).optional(),
+  }).refine((b) => b.provider === 'twilio_verify' || b.channel === 'sms', { message: 'Voice calls use twilio_verify' }),
+  otpFallbackVerify: z.object({
+    phone: zE164,
+    purpose: z.enum(['onboarding', 'phone_change', 'recovery', 'mfa_fallback']),
+    provider: z.enum(['twilio_verify', 'firebase_phone']),
+    code: z.string().regex(/^\d{4,10}$/).optional(),
+    id_token: z.string().min(20).max(8192).optional(),
+    mfa_ticket: z.string().min(10).max(2000).optional(),
+  }).refine((b) => (b.provider === 'firebase_phone' ? !!b.id_token : !!b.code), { message: 'Send the code (or the Firebase ID token for firebase_phone)' }),
 };
 
 export const farm = z.object({

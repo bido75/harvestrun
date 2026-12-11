@@ -1,6 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Linking, Platform, View } from 'react-native';
+import { PhoneVerify } from '@/components/compliance';
 import { Avatar, IdPassModal } from '@/components/id-pass';
 import { TwoStepCard } from '@/components/two-step';
 import { Badge, Button, Card, Chip, Columns, Divider, Empty, Field, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
@@ -95,10 +96,6 @@ function IdentityTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
   const [email, setEmail] = useState('');
   const [emailCode, setEmailCode] = useState('');
   const [emailDev, setEmailDev] = useState<string | null>(null);
-  const [phoneDev, setPhoneDev] = useState<string | null>(null);
-  const [phone, setPhone] = useState(p.user.phone ?? '');
-  const [phoneCode, setPhoneCode] = useState('');
-  const [phoneSent, setPhoneSent] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [ecName, setEcName] = useState(p.worker?.emergency_contact_name ?? '');
   const [ecPhone, setEcPhone] = useState(p.worker?.emergency_contact_phone ?? '');
@@ -161,17 +158,7 @@ function IdentityTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
           <Card>
             <H3>Mobile number</H3>
             <Row><P>{p.user.phone ?? 'None'}</P>{p.user.phone ? (p.user.phone_verified_at ? <Badge>Verified</Badge> : <Badge tone="amber">Not verified</Badge>) : null}</Row>
-            <Field label="Mobile (international format)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="+15555550123" autoComplete="tel" />
-            <Button small variant="secondary" title="Text me a code" busy={busy === 'phone'}
-              onPress={() => run('phone', async () => { const r = await api.post<{ dev_code?: string }>('/api/v1/profile/phone-request', { phone: phone.trim() }); setPhoneDev(r.dev_code ?? null); setPhoneSent(true); await onDone(); })} />
-            {phoneSent ? (
-              <>
-                {phoneDev ? <P small muted>🧪 Dev code (texts are not delivered from this server): {phoneDev}</P> : null}
-                <Field label="Code" value={phoneCode} onChangeText={setPhoneCode} keyboardType="number-pad" maxLength={6} />
-                <Button small title="Verify number" busy={busy === 'phone-ok'} disabled={phoneCode.length !== 6}
-                  onPress={() => run('phone-ok', async () => { await api.post('/api/v1/profile/phone-confirm', { code: phoneCode }); setPhoneSent(false); setPhoneCode(''); await onDone(); })} />
-              </>
-            ) : null}
+            <PhoneVerify phone={p.user.phone} purpose={p.user.phone_verified_at ? 'phone_change' : 'onboarding'} onDone={onDone} />
           </Card>
           {p.worker ? (
             <Card>

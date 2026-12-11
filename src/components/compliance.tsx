@@ -1,10 +1,12 @@
 // 3-tier verification UI: tier badges, the tier progress card and the legal agreements step
 // (explicit checkbox, timestamped and versioned on the server via /api/compliance/accept-agreements).
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Platform, Text, View } from 'react-native';
 import { colors } from '@/constants/theme';
 import { Badge, Button, Card, Field, H3, Notice, P, Row, ToggleRow } from '@/components/ui';
-import { api } from '@/lib/api';
+import { api, auth } from '@/lib/api';
+import { firebasePhone } from '@/lib/auth/firebase-phone';
+import { backupPlan, callAvailable, confirmPhoneCode, describePath, sendPhoneCode, startBackup, type FallbackOptions, type VerifyPath } from '@/lib/auth/otp-fallback';
 import { useAction } from '@/lib/hooks';
 import { useApi } from '@/lib/use-api';
 
@@ -15,6 +17,8 @@ export interface TierStatus {
   tracks: { delivery: boolean; farm: boolean; equipment: boolean };
   badges: string[];
   background_check_policy: 'all_paid_gigs' | 'home_delivery_and_high_risk' | 'high_risk_only';
+  background_check_after_gigs?: number;
+  gigs_before_background_check?: number | null;
   outstanding_agreements: string[];
   grace: { active: boolean; until: string | null };
 }
@@ -27,10 +31,18 @@ export function TierBadges({ badges }: { badges: string[] }) {
 }
 
 export const POLICY_TEXT: Record<TierStatus['background_check_policy'], string> = {
-  all_paid_gigs: 'A clear background check is needed before any paid gig.',
-  home_delivery_and_high_risk: 'A clear background check is needed for home deliveries, livestock hauls, pick-and-deliver and equipment gigs. Supervised farm shifts open at Approved Worker.',
+  all_paid_gigs: 'Paid gigs open at Approved Worker. A clear background check is needed to keep going after your first gigs.',
+  home_delivery_and_high_risk: 'Deliveries and supervised farm shifts open at Approved Worker. A clear background check is needed to keep delivering after your first gigs, and from the start for livestock hauls and equipment gigs.',
   high_risk_only: 'A clear background check is needed for livestock hauls and equipment gigs.',
 };
+
+/** One line on when the background check becomes necessary for this worker. */
+export function backgroundCheckLine(t: Pick<TierStatus, 'background_check_policy' | 'background_check_after_gigs' | 'gigs_before_background_check'>) {
+  if (t.background_check_policy === 'high_risk_only' || t.gigs_before_background_check == null) return POLICY_TEXT[t.background_check_policy];
+  const left = t.gigs_before_background_check;
+  if (left > 0) return `You can take ${left} more gig${left === 1 ? '' : 's'} before you need a clear background check (it is also part of Trusted Worker). Livestock hauls and equipment gigs need it from the start.`;
+  return `You have done ${t.background_check_after_gigs ?? 0} gigs: finish your background check to keep taking deliveries and to unlock Trusted Worker.`;
+}
 
 function Bar({ value, max }: { value: number; max: number }) {
   const pct = Math.max(0, Math.min(1, max ? value / max : 0));
@@ -73,7 +85,7 @@ export function TierProgress({ tiers }: { tiers: TierStatus }) {
           <Bar value={t3.earnings_cents} max={t3.earnings_needed_cents} />
         </View>
       ) : null}
-      <P small muted style={{ marginTop: 8 }}>{POLICY_TEXT[tiers.background_check_policy]}</P>
+      <P small muted style={{ marginTop: 8 }}>{backgroundCheckLine(tiers)}</P>
     </Card>
   );
 }
@@ -129,23 +141,63 @@ export function AgreementsStep({ role, onAccepted }: { role: 'gig_worker' | 'far
   );
 }
 
-/** Two-step SMS code: send a code to the phone (Twilio), then type it in. */
-export function PhoneVerify({ phone, onDone }: { phone: string | null; onDone: () => Promise<void> | void }) {
+/**
+ * Phone verification, primary first: our own SMS code, then the backup automatically when that text fails, takes
+ * too long or does not go out. The backup is Firebase Phone Auth (invisible reCAPTCHA on web), then Twilio Verify.
+ * "Use backup OTP verification" switches by hand (text, or a call through Twilio Verify). On web, when no backup
+ * can run, the user is pointed to email. Rules: src/lib/auth/otp-fallback.ts.
+ */
+export function PhoneVerify({ phone, onDone, purpose = 'onboarding' }: { phone: string | null; onDone: () => Promise<void> | void; purpose?: 'onboarding' | 'phone_change' }) {
   const [number, setNumber] = useState(phone ?? '');
-  const [sent, setSent] = useState(false);
+  const [path, setPath] = useState<VerifyPath | null>(null);
   const [code, setCode] = useState('');
-  const [devCode, setDevCode] = useState<string | null>(null);
+  const { data: options } = useApi<FallbackOptions>('/api/auth/otp-fallback-options', 0);
   const { run, busy, error } = useAction();
+  const [backupFailed, setBackupFailed] = useState(false);
+  const deps = { post: api.post, options: options ?? null, firebase: firebasePhone };
+  const valid = /^\+[1-9]\d{7,14}$/.test(number);
+  const plan = backupPlan(Platform.OS, options ?? null, firebasePhone);
+  /** Runs a send; on web a failed backup (e.g. reCAPTCHA blocked) also shows the email route. */
+  const send = (key: string, fn: () => Promise<VerifyPath>) => run(key, async () => {
+    try {
+      setPath(await fn());
+      setCode('');
+      setBackupFailed(false);
+    } catch (e) {
+      if (Platform.OS === 'web' && (e as { status?: number }).status === 503) setBackupFailed(true);
+      throw e;
+    }
+  });
   return (
     <View style={{ gap: 8 }}>
-      <Field label="Mobile number" value={number} onChangeText={setNumber} keyboardType="phone-pad" placeholder="+15555550123" />
-      <Button title={sent ? 'Send a new code' : 'Text me a code'} variant={sent ? 'secondary' : 'primary'} busy={busy === 'send'} disabled={!/^\+[1-9]\d{7,14}$/.test(number)}
-        onPress={() => run('send', async () => { const r = await api.post<{ dev_code?: string }>('/api/auth/request-phone-code', { phone: number }); setDevCode(r.dev_code ?? null); setSent(true); })} />
-      {sent ? (
+      <Field label="Mobile number" value={number} onChangeText={(v) => { setNumber(v); setPath(null); }} keyboardType="phone-pad" placeholder="+15555550123" />
+      <Button title={path ? 'Send a new code' : 'Text me a code'} variant={path ? 'secondary' : 'primary'} busy={busy === 'send'} disabled={!valid}
+        onPress={() => send('send', () => sendPhoneCode(deps, number, purpose))} />
+      {plan === 'phone_otp' ? (
+        <Row wrap gap={6}>
+          <Button small variant="ghost" title="Use backup OTP verification" busy={busy === 'backup'} disabled={!valid}
+            onPress={() => send('backup', () => startBackup(deps, number, purpose, 'sms'))} />
+          {callAvailable(options ?? null) ? (
+            <Button small variant="ghost" title="Call me with a code" busy={busy === 'call'} disabled={!valid}
+              onPress={() => send('call', () => startBackup(deps, number, purpose, 'call'))} />
+          ) : null}
+        </Row>
+      ) : null}
+      {plan === 'email_on_web' || backupFailed ? (
+        <P small muted>If the text does not arrive, finish phone verification in the HarvestRun mobile app. Your email stays your sign-in on the web.</P>
+      ) : null}
+      {path ? (
         <>
-          {devCode ? <P small muted>🧪 Dev code (the text did not go out from this server): {devCode}</P> : null}
-          <Field label="6-digit code" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} maxLength={6} keyboardType="number-pad" />
-          <Button title="Verify" busy={busy === 'verify'} disabled={code.length !== 6} onPress={() => run('verify', async () => { await api.post('/api/auth/verify-phone', { code }); await onDone(); })} />
+          <P small muted>{describePath(path)}</P>
+          {path.kind === 'primary' && path.devCode ? <P small muted>🧪 Dev code (the text did not go out from this server): {path.devCode}</P> : null}
+          <Field label="Code" value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} maxLength={path.kind === 'primary' ? 6 : 10} keyboardType="number-pad" autoComplete="one-time-code" />
+          <Button title="Verify" busy={busy === 'verify'} disabled={code.length < (path.kind === 'primary' ? 6 : 4)} onPress={() => run('verify', async () => {
+            const r = await confirmPhoneCode(deps, path, number, purpose, code);
+            // The backup hands back an access token that already says phone_verified: true.
+            if (r.access_token) auth.setAccess(r.access_token);
+            setPath(null);
+            await onDone();
+          })} />
         </>
       ) : null}
       {error ? <Notice>{error}</Notice> : null}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ageOn, backgroundCheckRequired, canPurge, evaluateTiers, gigKindForOrder, gigKindForShift, requiredDocKeys, retainUntil, RETENTION_CLASS,
+  ageOn, backgroundBlockMessage, backgroundCheckRequired, canPurge, DEFAULT_BACKGROUND_CHECK_AFTER_GIGS, gigsBeforeBackgroundCheck, evaluateTiers, gigKindForOrder, gigKindForShift, requiredDocKeys, retainUntil, RETENTION_CLASS,
   STATE_ADDENDUM_STATES, stateFromAddress, tierGateReason, TIER3_EARNINGS_CENTS, TIER3_GIGS, type WorkerComplianceSnapshot,
 } from '@/domain/worker-gates';
 
@@ -57,10 +57,16 @@ describe('tier 2: Approved Worker', () => {
 });
 
 describe('tier 3: Trusted Worker', () => {
+  const clear = { ...ready, background_status: 'clear' };
   it(`unlocks at ${TIER3_GIGS} completed gigs or $${TIER3_EARNINGS_CENTS / 100} earned`, () => {
-    expect(evaluateTiers({ ...ready, completed_gigs: 9, lifetime_earnings_cents: 99_999 }, TODAY).tier3).toMatchObject({ met: false, eligible_by: null });
-    expect(evaluateTiers({ ...ready, completed_gigs: 10 }, TODAY).tier3).toMatchObject({ met: true, eligible_by: 'gigs' });
-    expect(evaluateTiers({ ...ready, lifetime_earnings_cents: 100_000 }, TODAY).tier3).toMatchObject({ met: true, eligible_by: 'earnings' });
+    expect(evaluateTiers({ ...clear, completed_gigs: 9, lifetime_earnings_cents: 99_999 }, TODAY).tier3).toMatchObject({ met: false, eligible_by: null });
+    expect(evaluateTiers({ ...clear, completed_gigs: 10 }, TODAY).tier3).toMatchObject({ met: true, eligible_by: 'gigs' });
+    expect(evaluateTiers({ ...clear, lifetime_earnings_cents: 100_000 }, TODAY).tier3).toMatchObject({ met: true, eligible_by: 'earnings' });
+  });
+  it('needs a clear background check: the check unlocks the next level', () => {
+    const t = evaluateTiers({ ...ready, completed_gigs: 12 }, TODAY).tier3;
+    expect(t).toMatchObject({ met: false, eligible_by: 'gigs' });
+    expect(t.missing).toEqual(['Background check clear']);
   });
   it('reports progress toward both thresholds', () => {
     expect(evaluateTiers({ ...ready, completed_gigs: 4, lifetime_earnings_cents: 25_000 }, TODAY).tier3).toMatchObject({ gigs: 4, gigs_needed: 10, earnings_cents: 25_000, earnings_needed_cents: 100_000 });
@@ -74,7 +80,7 @@ describe('tier 3: Trusted Worker', () => {
     expect(evaluateTiers({ ...veteran, w9_submitted: false }, TODAY).tier3.met).toBe(false);
   });
   it('awards badges in order', () => {
-    expect(evaluateTiers({ ...ready, completed_gigs: 12 }, TODAY).badges).toEqual(['Identity Verified', 'Approved Worker', 'Trusted Worker']);
+    expect(evaluateTiers({ ...clear, completed_gigs: 12 }, TODAY).badges).toEqual(['Identity Verified', 'Approved Worker', 'Trusted Worker']);
     expect(evaluateTiers({ ...ready, w9_submitted: false }, TODAY).badges).toEqual(['Identity Verified']);
   });
 });
@@ -86,6 +92,14 @@ describe('background check policy', () => {
   it('home_delivery_and_high_risk lets supervised farm shifts through', () => {
     expect(backgroundCheckRequired('home_delivery_and_high_risk', 'farm_shift')).toBe(false);
     for (const k of ['delivery', 'hybrid_pick_deliver', 'livestock_haul', 'equipment'] as const) expect(backgroundCheckRequired('home_delivery_and_high_risk', k)).toBe(true);
+  });
+  it('is progressive: covered, non high-risk kinds need the check only after the threshold', () => {
+    expect(backgroundCheckRequired('home_delivery_and_high_risk', 'delivery', 0, 10)).toBe(false);
+    expect(backgroundCheckRequired('home_delivery_and_high_risk', 'delivery', 10, 10)).toBe(true);
+    expect(backgroundCheckRequired('all_paid_gigs', 'farm_shift', 9, 10)).toBe(false);
+    expect(backgroundCheckRequired('all_paid_gigs', 'farm_shift', 10, 10)).toBe(true);
+    expect(backgroundCheckRequired('home_delivery_and_high_risk', 'farm_shift', 50, 10)).toBe(false);
+    for (const k of ['livestock_haul', 'equipment'] as const) expect(backgroundCheckRequired('home_delivery_and_high_risk', k, 0, 10)).toBe(true);
   });
   it('high_risk_only keeps livestock and equipment', () => {
     expect(backgroundCheckRequired('high_risk_only', 'delivery')).toBe(false);
@@ -111,8 +125,32 @@ describe('claim gate', () => {
     const noT2 = evaluateTiers({ ...ready, w9_submitted: false }, TODAY);
     expect(tierGateReason({ snapshot: ready, tiers: noT2, kind: 'farm_shift', policy })).toBe('Approved Worker (Tier 2) needed: W-9 tax form');
     expect(tierGateReason({ snapshot: ready, tiers, kind: 'farm_shift', policy })).toBeNull();
-    expect(tierGateReason({ snapshot: ready, tiers, kind: 'delivery', policy })).toBe('Your background check is not clear yet');
-    expect(tierGateReason({ snapshot: { ...ready, background_status: 'clear' }, tiers, kind: 'delivery', policy })).toBeNull();
+    expect(tierGateReason({ snapshot: { ...ready, completed_gigs: 10 }, tiers, kind: 'delivery', policy })).toMatch(/Finish your background check/);
+    expect(tierGateReason({ snapshot: { ...ready, background_status: 'clear', completed_gigs: 10 }, tiers, kind: 'delivery', policy })).toBeNull();
+  });
+  it('lets a new Approved Worker deliver before the background check, until the threshold', () => {
+    expect(DEFAULT_BACKGROUND_CHECK_AFTER_GIGS).toBe(10);
+    for (const kind of ['delivery', 'hybrid_pick_deliver'] as const) {
+      expect(tierGateReason({ snapshot: ready, tiers, kind, policy })).toBeNull();
+      expect(tierGateReason({ snapshot: { ...ready, completed_gigs: 9 }, tiers, kind, policy })).toBeNull();
+      expect(tierGateReason({ snapshot: { ...ready, completed_gigs: 10 }, tiers, kind, policy }))
+        .toBe('You have completed 10 gigs. Finish your background check to keep taking these gigs (needed after 10)');
+    }
+    // An admin-set threshold is honoured; 0 means the check is needed before the first gig.
+    expect(tierGateReason({ snapshot: { ...ready, completed_gigs: 3 }, tiers, kind: 'delivery', policy, backgroundAfterGigs: 3 })).toMatch(/Finish your background check/);
+    expect(tierGateReason({ snapshot: ready, tiers, kind: 'delivery', policy, backgroundAfterGigs: 0 })).toBe('Your background check is not clear yet');
+    // Livestock hauls need the check from the first gig.
+    expect(tierGateReason({ snapshot: ready, tiers, kind: 'livestock_haul', policy })).toBe('Your background check is not clear yet');
+    // Tier 2 is still required: the progressive window never skips it.
+    expect(tierGateReason({ snapshot: ready, tiers: evaluateTiers({ ...ready, phone_verified: false }, TODAY), kind: 'delivery', policy })).toMatch(/^Approved Worker \(Tier 2\) needed/);
+    // An adverse report blocks Trusted Worker and, past the threshold, deliveries.
+    expect(tierGateReason({ snapshot: { ...ready, background_status: 'consider', completed_gigs: 10 }, tiers, kind: 'delivery', policy })).toMatch(/Finish your background check/);
+  });
+  it('counts gigs left before the check', () => {
+    expect(gigsBeforeBackgroundCheck({ completed_gigs: 4, background_status: 'not_started' }, 10)).toBe(6);
+    expect(gigsBeforeBackgroundCheck({ completed_gigs: 14, background_status: 'pending' }, 10)).toBe(0);
+    expect(gigsBeforeBackgroundCheck({ completed_gigs: 4, background_status: 'clear' }, 10)).toBeNull();
+    expect(backgroundBlockMessage('equipment', 20, 10)).toBe('Your background check is not clear yet');
   });
   it('delivery gigs need the driving documents even when Tier 2 came from the farm track', () => {
     const farmer = { ...ready, license_ok: false, insurance_ok: false, vehicle_verified: false, farm_labor_approved: true, background_status: 'clear' };

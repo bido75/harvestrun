@@ -46,6 +46,14 @@ export const env = {
   stripeTaxCodeFood: read('STRIPE_TAX_CODE_FOOD') ?? 'txcd_40040000',
   stripeTaxCodeDelivery: read('STRIPE_TAX_CODE_DELIVERY') ?? 'txcd_92010001',
   twilioConversationsService: read('TWILIO_CONVERSATIONS_SERVICE_SID'),
+  // Backup phone verification (OTP fallback) when the primary SMS code fails or never arrives.
+  otpFallback: {
+    twilioVerifyServiceSid: read('TWILIO_VERIFY_SERVICE_SID'),
+    firebaseProjectId: read('FIREBASE_PROJECT_ID'),
+    // Optional service account (the JSON key, on one line). Adds the "session not revoked" check.
+    firebaseServiceAccountJson: read('FIREBASE_SERVICE_ACCOUNT_JSON'),
+    providerTimeoutMs: Number(read('OTP_FALLBACK_PROVIDER_TIMEOUT_MS') ?? 8000),
+  },
   cronSecret: read('CRON_SECRET'),
   safetyOpsPhone: read('SAFETY_OPS_PHONE'),
   // On-device model files (.litertlm) the phone downloads after install. Blank = that model is not offered.
@@ -59,6 +67,8 @@ export const modes = () => ({
   payments: env.stripeSecretKey ? (env.stripeSecretKey.startsWith('sk_live') ? 'stripe-live' : 'stripe-test') : 'ledger',
   maps: env.mapboxToken ? 'mapbox' : 'estimate',
   sms: env.twilioSid && env.twilioToken && env.twilioFrom ? 'twilio' : 'in-app',
+  otp_fallback: [env.otpFallback.firebaseProjectId ? 'firebase-phone' : null, env.twilioSid && env.twilioToken && env.otpFallback.twilioVerifyServiceSid ? 'twilio-verify' : null]
+    .filter(Boolean).join('+') || 'off',
   email: env.resendKey ? 'resend' : env.devAuthCodes ? 'dev-codes' : 'disabled',
   storage: env.s3.bucket && env.s3.accessKeyId ? 's3' : 'local',
   realtime: 'postgres-listen-sse',

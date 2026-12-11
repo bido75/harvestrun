@@ -467,11 +467,19 @@ export async function requestFarmLabor(userId: string) {
 }
 
 export async function setOnline(userId: string, online: boolean, loc?: { lat: number; lng: number; accuracy_m?: number }) {
+  // Going online follows the tier model: Approved Worker (Tier 2) or legacy grace, never a blanket background check.
+  // Which gigs still need a clear check (high-risk kinds, or after the first N gigs) is decided per claim.
+  if (online) await asService((c) => evaluateIn(c, userId));
   return asUser(userId, async (c) => {
-    const w = await one<{ contractor_agreement_at: string | null; background_status: string; next_selfie_required: boolean }>(c, 'select contractor_agreement_at, background_status, next_selfie_required from worker_profiles where user_id = $1', [userId]);
+    const w = await one<{ contractor_agreement_at: string | null; next_selfie_required: boolean; tier2_active_worker: boolean; grace: boolean; tier2_missing: string[] }>(c,
+      `select contractor_agreement_at, next_selfie_required, tier2_active_worker, coalesce(tier_grace_until >= current_date, false) as grace, tier2_missing
+         from worker_profiles where user_id = $1`, [userId]);
     if (online && w?.next_selfie_required) throw new HttpError(403, 'Take a quick selfie check before going online', 'selfie_required');
     if (!w) throw invalid('Finish gig worker onboarding first');
-    if (online && (!w.contractor_agreement_at || w.background_status !== 'clear')) throw forbidden('Finish onboarding (agreement and background check) before going online');
+    if (online && !w.contractor_agreement_at) throw forbidden('Accept the independent contractor agreement before going online');
+    if (online && !w.tier2_active_worker && !w.grace) {
+      throw forbidden(`Finish Approved Worker (Tier 2) before going online: ${w.tier2_missing?.[0] ?? 'finish onboarding'}`);
+    }
     await c.query(
       `update worker_profiles set is_online = $2,
          current_location = coalesce($3::geography, current_location), location_accuracy_m = coalesce($4, location_accuracy_m),

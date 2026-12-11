@@ -215,9 +215,10 @@ const POLICY_LABEL: Record<Policy, string> = { all_paid_gigs: 'All paid gigs', h
 
 /** Background check policy and which agreement versions block work. Changes need a reason code and step-up. */
 function Legal() {
-  const { data } = useApi<{ documents: LegalDoc[]; background_check_policy: Policy; auto_suspend_severe_reports: boolean }>('/api/admin/legal');
+  const { data } = useApi<{ documents: LegalDoc[]; background_check_policy: Policy; background_check_after_gigs: number; auto_suspend_severe_reports: boolean }>('/api/admin/legal');
   const { run, busy, error, notice } = useAdminAction();
   const [reason, setReason] = useState<string | null>(null);
+  const [afterGigs, setAfterGigs] = useState('');
   if (!data) return <Loading />;
   const current = data.documents.filter((d) => d.is_active);
   return (
@@ -230,6 +231,14 @@ function Legal() {
         <Segmented value={data.background_check_policy} onChange={(policy) => reason && run('policy', () => api.post('/api/admin/background-policy', { policy, reason_code: reason }), 'Policy updated')}
           options={(Object.keys(POLICY_LABEL) as Policy[]).map((p) => ({ value: p, label: POLICY_LABEL[p] }))} />
         {!reason ? <P small muted>Pick a reason code above to change it.</P> : null}
+        <P small muted style={{ marginTop: 8 }}>
+          {`Approved Workers take standard deliveries without a background check until they have completed ${data.background_check_after_gigs} gigs; after that, and for Trusted Worker, the check must be clear. Livestock hauls and equipment gigs always need it. 0 means the check is needed before the first gig.`}
+        </P>
+        <Row wrap gap={8}>
+          <Field label="Gigs before the check is needed" value={afterGigs} onChangeText={(v) => setAfterGigs(v.replace(/\D/g, ''))} keyboardType="number-pad" placeholder={String(data.background_check_after_gigs)} />
+          <Button small title="Save" busy={busy === 'after'} disabled={!reason || afterGigs === ''}
+            onPress={() => reason && run('after', () => api.post('/api/admin/background-after-gigs', { gigs: Number(afterGigs), reason_code: reason }), 'Threshold updated')} />
+        </Row>
       </Card>
       <Card>
         <H3>Severe reports</H3>

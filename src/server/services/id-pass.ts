@@ -11,6 +11,7 @@ import { asService, asUser, many, one, point, type Db } from '../db';
 import { forbidden, HttpError } from '../errors';
 import { mintPassToken, readPassToken } from '../id-pass-token';
 import * as pay from '../providers/payments';
+import { backgroundAfterGigs } from './worker-gates';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const ACTIVE_ORDER = `('pending', 'preparing', 'substitution_pending', 'ready_for_pickup', 'in_transit')`;
@@ -81,14 +82,17 @@ async function buildPass(c: Db, u: UserRow, role: PassRole, view: 'owner' | 'pub
   const base = { role, title: PASS_TITLES[role], subtitle: PASS_SUBTITLES[role], id_label: ID_LABELS[role], avatar_upload_id: u.avatar_upload_id };
   if (role === 'gig_worker') {
     const w = await workerRow(c, u.id);
-    const gate = workerGate(w ? { ...w, payouts_enabled: payoutsOk, account_suspended: suspended } : null, today());
+    const afterGigs = await backgroundAfterGigs(c);
+    const gate = workerGate(w ? { ...w, payouts_enabled: payoutsOk, account_suspended: suspended, background_provisional: w.completed_gigs < afterGigs } : null, today());
     return {
       ...base, badge_id: badgeId(role, u.badge_number), name: view === 'owner' ? u.full_name : displayName(u.full_name),
-      ring: suspended ? 'suspended' : gate.ring, unlocked: gate.unlocked, missing: gate.missing, status_label: statusLabel(role, gate.ring),
+      ring: suspended ? 'suspended' : gate.ring, unlocked: gate.unlocked, missing: gate.missing,
+      status_label: gate.provisional ? 'ACTIVE • NEW WORKER' : statusLabel(role, gate.ring),
       badges: w && gate.unlocked ? workerCapabilities(w) : [],
       details: w ? {
         vehicle: w.vehicle_verified ? [w.vehicle_year, w.vehicle_make, w.vehicle_model].filter(Boolean).join(' ') || null : null,
         rating: w.rating_count ? Number(w.rating) : null, rating_count: w.rating_count, completed_gigs: w.completed_gigs,
+        background_check: w.background_status === 'clear' ? 'clear' : gate.provisional ? 'not_required_yet' : w.background_status,
         checkr_cleared_on: w.background_status === 'clear' && w.background_updated_at ? String(new Date(w.background_updated_at).toISOString()).slice(0, 10) : null,
       } : {},
     };
