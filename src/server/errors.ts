@@ -32,6 +32,13 @@ export function fromPgError(e: unknown): HttpError | null {
       return new HttpError(403, 'Not allowed by data access policy', 'rls_denied');
     case '22P02':
       return new HttpError(400, 'Malformed identifier', 'bad_id');
+    case '42703': // undefined_column
+    case '42P01': // undefined_table
+    case '42883': // undefined_function
+      // The code expects a newer schema than the database has: a migration was not applied.
+      return new HttpError(500, process.env.NODE_ENV === 'production'
+        ? 'Something went wrong. Try again.'
+        : 'The database is missing a migration. Run `npm run db:migrate` and try again.', 'schema_out_of_date');
     default:
       return null;
   }

@@ -1,4 +1,5 @@
 #!/bin/sh
 # A pull or merge rewrites files under any running Expo server, which then serves
 # `Requiring unknown module "NNNN"`. Restart it with a clean cache (only if one is running).
+# It also applies new migrations to a local database, so the schema keeps up with the code.
 node scripts/dev-web.mjs --after-git || true

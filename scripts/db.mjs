@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Database tooling: `node scripts/db.mjs migrate|seed|reset`.
 // Reads DATABASE_URL from the environment (or .env). Migrations are tracked in app.schema_migrations.
+// `migrate --local-only` (used by `npm run dev` and the git hooks) does nothing unless DATABASE_URL points
+// at this machine, so a pull never changes a hosted database by itself.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { scryptSync, randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
@@ -20,14 +22,30 @@ if (!url) {
   process.exit(1);
 }
 const cmd = process.argv[2];
+const localOnly = process.argv.includes('--local-only');
+if (localOnly) {
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* unparsable: treat as not local */ }
+  if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(host)) {
+    console.log(`[db] DATABASE_URL is not on this machine (${host || 'unknown host'}); skipping automatic migrations. Run \`npm run db:migrate\` yourself.`);
+    process.exit(0);
+  }
+}
 const client = new pg.Client({ connectionString: url, ssl: /sslmode=require|supabase\.co/.test(url) ? { rejectUnauthorized: false } : undefined });
-await client.connect();
+try {
+  await client.connect();
+} catch (e) {
+  if (!localOnly) throw e;
+  console.error(`[db] could not reach the local database (${e.code ?? e.message}); is Postgres running? Then run \`npm run db:migrate\`.`);
+  process.exit(1);
+}
 
 async function migrate() {
   await client.query('create schema if not exists app; create table if not exists app.schema_migrations (name text primary key, applied_at timestamptz not null default now())');
   const dir = join(root, 'supabase', 'migrations');
   const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
   const done = new Set((await client.query('select name from app.schema_migrations')).rows.map((r) => r.name));
+  if (localOnly && files.every((f) => done.has(f))) console.log('[db] database schema is up to date');
   for (const f of files) {
     if (done.has(f)) continue;
     process.stdout.write(`applying ${f} … `);
