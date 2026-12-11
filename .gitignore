@@ -58,9 +58,13 @@ service-account*.json
 # this PC's port remaps (see docker-compose.yml for the defaults)
 docker-compose.override.yml
 
-# Firebase service account keys (server secret). GoogleService-Info.plist / google-services.json are app config, not secrets.
+# Firebase service account keys (server secret).
 *firebase-adminsdk*.json
 firebase/service-account*.json
 
 # Offstage iOS simulator run output
 offstage-out/
+# Firebase app config files hold Google API keys, which scripts/secret-scan.mjs blocks. Keep them local and give
+# them to EAS as file environment variables (GOOGLE_SERVICES_INFO_PLIST, GOOGLE_SERVICES_JSON). See firebase/README.md.
+firebase/GoogleService-Info.plist
+firebase/google-services.json
