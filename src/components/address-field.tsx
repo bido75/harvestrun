@@ -65,6 +65,9 @@ export function AddressField({ label = 'Street address', value, onChangeText, pi
   const locate = async () => {
     setLocating(true); setNote(null);
     try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && !window.isSecureContext) {
+        throw new Error('Your browser only shares location on https or localhost. Open the app at http://localhost:8081 on this computer, or type the address.');
+      }
       const fix = await currentFix();
       const here = { lat: fix.lat, lng: fix.lng };
       onPin(here);
@@ -83,7 +86,13 @@ export function AddressField({ label = 'Street address', value, onChangeText, pi
   return (
     <View style={{ gap: space.xs }}>
       <Field label={label} value={value} autoComplete="street-address"
-        onChangeText={(v) => { typed.current = true; if (v.trim().length < 3) setSuggestions([]); onChangeText(v); }} />
+        onChangeText={(v) => {
+          typed.current = true;
+          if (v.trim().length < 3) setSuggestions([]);
+          // A pin belongs to the address it came with: once the text is edited, the server geocodes the new text on save.
+          if (pin) onPin(null);
+          onChangeText(v);
+        }} />
       {suggestions.length ? (
         <View accessibilityRole="list" style={{ borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface, overflow: 'hidden' }}>
           {suggestions.map((s, i) => (
