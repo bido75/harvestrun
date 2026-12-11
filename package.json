@@ -70,6 +70,8 @@
     "db:reset": "node scripts/db.mjs reset",
     "cron": "node scripts/cron.mjs",
     "cron:once": "node scripts/cron.mjs --once",
+    "cron:daily": "node scripts/cron.mjs --once --job daily",
+    "check:prod": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --disable-warning=ExperimentalWarning scripts/check-production-env.mjs",
     "test:unit": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "secret-scan": "node scripts/secret-scan.mjs --staged",

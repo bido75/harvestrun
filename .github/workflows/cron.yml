@@ -1,0 +1,54 @@
+name: Scheduled jobs
+
+# Daily jobs (compliance watchdog + retention review) against the deployed API, plus a manual button for any job.
+# The 60-second watchdog does NOT run here: GitHub's shortest schedule is every 5 minutes and runs can start late,
+# so the watchdog needs a host scheduler (docs/OPERATIONS.md). Set repository secrets WATCHDOG_URL (the API base
+# URL, e.g. https://api.example.com) and CRON_SECRET; until both exist every run skips with a notice.
+
+on:
+  schedule:
+    - cron: '23 7 * * *' # daily, 07:23 UTC (off the hour, when GitHub queues are lighter)
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Which job to run
+        type: choice
+        options: [daily, watchdog, compliance-watchdog, retention-review]
+        default: daily
+
+concurrency:
+  group: scheduled-jobs
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      WATCHDOG_URL: ${{ secrets.WATCHDOG_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      JOB: ${{ inputs.job || 'daily' }}
+    steps:
+      - name: Check configuration
+        id: cfg
+        run: |
+          if [ -z "$WATCHDOG_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::notice::WATCHDOG_URL or CRON_SECRET secret is not set; skipping scheduled jobs."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        if: steps.cfg.outputs.ready == 'true'
+        with:
+          node-version: 22
+      - name: Run ${{ env.JOB }}
+        if: steps.cfg.outputs.ready == 'true'
+        run: node scripts/cron.mjs --once --job "$JOB"

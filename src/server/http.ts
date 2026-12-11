@@ -9,6 +9,11 @@ import { assertRole, authenticate, type AuthContext } from './auth';
 import { asService, one, type Db } from './db';
 import { env } from './env';
 import { HttpError, fromPgError, unauthorized } from './errors';
+import { assertProductionConfig } from './production-guard';
+
+// Every API route is built with route(), so loading this module is the server's startup. In production it
+// throws (and every route fails closed) until AUTH_SECRET, CRON_SECRET, live Stripe and S3 are configured.
+assertProductionConfig();
 
 export { z };
 
