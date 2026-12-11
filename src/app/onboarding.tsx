@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { Badge, Button, Card, Chip, Field, H1, H2, H3, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
 import { api } from '@/lib/api';
+import { AddressField } from '@/components/address-field';
 import { AgreementsStep, PhoneVerify, backgroundCheckLine, TierProgress } from '@/components/compliance';
-import { currentFix, locationPermission, pickDocument, takePhoto, takeSelfie } from '@/lib/device';
+import { locationPermission, pickDocument, takePhoto, takeSelfie } from '@/lib/device';
 import { inspectEquipmentPhoto, type InspectionOutcome } from '@/lib/ai/vision';
 import { openHosted, useAction } from '@/lib/hooks';
 import { useSession, type Me, type Role } from '@/lib/session';
@@ -82,12 +83,8 @@ function CustomerSteps({ me, act, busy }: StepProps) {
       </Step>
       <Step n={2} title="Delivery address" done={s.address}>
         <Field label="Label" value={label} onChangeText={setLabel} />
-        <Field label="Street address" value={address} onChangeText={setAddress} autoComplete="street-address" />
+        <AddressField value={address} onChangeText={setAddress} pin={pin} onPin={setPin} />
         <Field label="Gate code / instructions (optional)" value={gate} onChangeText={setGate} />
-        <Row wrap>
-          <Button small variant="secondary" title={pin ? '📍 Pin set from my location' : '📍 Use my current location as the pin'} busy={busy === 'pin'} onPress={() => act('pin', async () => setPin(await currentFix()))} />
-        </Row>
-        <P small muted>Addresses are geocoded with Mapbox when configured; otherwise set the pin from your location.</P>
         <Button title="Save address" busy={busy === 'addr'} disabled={!address} onPress={() => act('addr', () => api.post('/api/onboarding/address', { label, address, gate_notes: gate || null, location: pin ? { lat: pin.lat, lng: pin.lng } : undefined, is_default: true }))} />
       </Step>
       <Step n={3} title="Payment method" done={s.payment_method}>
@@ -121,11 +118,10 @@ function FarmerSteps({ me, act, busy }: StepProps) {
       <Step n={1} title="Farm profile" done={o.steps.farm_profile}>
         <Field label="Farm name" value={f.name} onChangeText={(v) => setF({ ...f, name: v })} />
         <Field label="Tagline" value={f.tagline} onChangeText={(v) => setF({ ...f, tagline: v })} placeholder="Orchard & berries" />
-        <Field label="Farm address" value={f.address} onChangeText={(v) => setF({ ...f, address: v })} />
+        <AddressField label="Farm address" value={f.address} onChangeText={(v) => setF((x) => ({ ...x, address: v }))} pin={pin} onPin={setPin} locationLabel="📍 I'm at the farm: use my location" />
         <Field label="Operating hours" value={f.operating_hours} onChangeText={(v) => setF({ ...f, operating_hours: v })} placeholder="Mon–Sat 7 AM – 6 PM" />
         <Field label="Pickup instructions for drivers" value={f.pickup_instructions} onChangeText={(v) => setF({ ...f, pickup_instructions: v })} />
         <ToggleRow label="Offer Pick & Deliver" hint="Gig workers harvest to order, then deliver" value={f.supports_hybrid_pick} onChange={(v) => setF({ ...f, supports_hybrid_pick: v })} />
-        <Button small variant="secondary" title={pin ? '📍 Farm pin set' : '📍 I\'m at the farm: set pin from my location'} busy={busy === 'pin'} onPress={() => act('pin', async () => setPin(await currentFix()))} />
         <P small muted>The pin is the center of the 200 m clock-in geofence for shifts.</P>
         <Button title="Save farm" busy={busy === 'farm'} disabled={!f.name || !f.address} onPress={() => act('farm', () => api.post('/api/onboarding/farm', { ...f, location: pin ?? undefined }))} />
       </Step>

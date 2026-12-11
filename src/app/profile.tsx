@@ -13,6 +13,7 @@ import { openHosted, useAction } from '@/lib/hooks';
 import { useSession, type Me, type Role } from '@/lib/session';
 import type { Address } from '@/lib/types';
 import { useApi } from '@/lib/use-api';
+import { AddressField, type Pin } from '@/components/address-field';
 
 type Tab = 'profile' | 'preferences' | 'payments' | 'security' | 'privacy';
 type Mode = keyof typeof MODE_LABEL;
@@ -328,6 +329,7 @@ function PaymentsTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
   const [label, setLabel] = useState('Home');
   const [address, setAddress] = useState('');
   const [gate, setGate] = useState('');
+  const [pin, setPin] = useState<Pin | null>(null);
   const after = async () => { await refresh(); await onDone(); };
   return (
     <Columns
@@ -345,9 +347,9 @@ function PaymentsTab({ p, onDone }: { p: Profile; onDone: () => Promise<void> })
           )) : <Empty>No saved addresses yet.</Empty>}
           <Divider />
           <Row><Field label="Label" value={label} onChangeText={setLabel} /><Field label="Gate code / drop-off notes" value={gate} onChangeText={setGate} /></Row>
-          <Field label="Street address" value={address} onChangeText={setAddress} autoComplete="street-address" />
+          <AddressField value={address} onChangeText={setAddress} pin={pin} onPin={setPin} />
           <Button small title="Add address" busy={busy === 'addr'} disabled={address.trim().length < 5}
-            onPress={() => run('addr', async () => { await api.post('/api/onboarding/address', { label: label.trim() || 'Home', address: address.trim(), gate_notes: gate || null }); setAddress(''); setGate(''); await onDone(); })} />
+            onPress={() => run('addr', async () => { await api.post('/api/onboarding/address', { label: label.trim() || 'Home', address: address.trim(), gate_notes: gate || null, location: pin ?? undefined }); setAddress(''); setGate(''); setPin(null); await onDone(); })} />
         </Card>
       ) : <Empty>Addresses are for customer accounts.</Empty>}
       right={(

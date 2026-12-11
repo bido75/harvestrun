@@ -50,3 +50,43 @@ export async function geocode(address: string): Promise<{ lat: number; lng: numb
   const f = data.features?.[0];
   return f ? { lng: f.geometry.coordinates[0], lat: f.geometry.coordinates[1], label: f.properties.full_address ?? address } : null;
 }
+
+export interface PlaceSuggestion { label: string; lat: number; lng: number }
+
+type V6Feature = { geometry: { coordinates: [number, number] }; properties: { full_address?: string; name?: string; place_formatted?: string } };
+const toSuggestion = (f: V6Feature): PlaceSuggestion => ({
+  lng: f.geometry.coordinates[0],
+  lat: f.geometry.coordinates[1],
+  label: f.properties.full_address ?? [f.properties.name, f.properties.place_formatted].filter(Boolean).join(', '),
+});
+
+/** Address suggestions while typing (Mapbox autocomplete, US only). Empty without a Mapbox token. */
+export async function suggestAddresses(q: string, near?: { lat: number; lng: number }): Promise<PlaceSuggestion[]> {
+  if (!env.mapboxToken) return [];
+  const params = new URLSearchParams({ q, country: 'us', types: 'address,street,place,postcode', autocomplete: 'true', limit: '5', access_token: env.mapboxToken });
+  if (near) params.set('proximity', `${near.lng},${near.lat}`);
+  try {
+    const r = await fetch(`https://api.mapbox.com/search/geocode/v6/forward?${params}`);
+    if (!r.ok) throw new Error(`mapbox ${r.status}`);
+    const data = (await r.json()) as { features?: V6Feature[] };
+    return (data.features ?? []).map(toSuggestion).filter((s) => s.label);
+  } catch (e) {
+    log('warn', { msg: 'mapbox address suggestions failed', error: String(e) });
+    return [];
+  }
+}
+
+/** The street address at a GPS fix (Mapbox reverse geocoding). Null without a Mapbox token or a match. */
+export async function reverseGeocode(lat: number, lng: number): Promise<PlaceSuggestion | null> {
+  if (!env.mapboxToken) return null;
+  const params = new URLSearchParams({ latitude: String(lat), longitude: String(lng), types: 'address', limit: '1', access_token: env.mapboxToken });
+  try {
+    const r = await fetch(`https://api.mapbox.com/search/geocode/v6/reverse?${params}`);
+    if (!r.ok) throw new Error(`mapbox ${r.status}`);
+    const f = ((await r.json()) as { features?: V6Feature[] }).features?.[0];
+    return f ? { ...toSuggestion(f), lat, lng } : null;
+  } catch (e) {
+    log('warn', { msg: 'mapbox reverse geocoding failed', error: String(e) });
+    return null;
+  }
+}
