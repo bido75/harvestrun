@@ -6,11 +6,13 @@
 // from the same folder, that bundle can point at module ids that no longer exist and every page
 // fails with `Requiring unknown module "1234"`. A restart with a cleared cache is the only fix.
 //
-//   npm run dev                      stop every Expo server started from this folder, then start one
-//                                    on port 8081 (or --port N) with a cleared cache
+//   npm run dev                      apply pending migrations to a local database, stop every Expo server
+//                                    started from this folder, then start one on port 8081 (or --port N)
+//                                    with a cleared cache
 //   node scripts/dev-web.mjs --after-git
-//                                    used by the post-checkout / post-merge hooks: only if a server
-//                                    was running, stop it and start a clean one in a new window
+//                                    used by the post-checkout / post-merge hooks: apply pending migrations
+//                                    to a local database, then, only if a server was running, stop it and
+//                                    start a clean one in a new window
 import { execFileSync, spawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -77,6 +79,21 @@ function stop(pid) {
     /* already gone */
   }
 }
+
+/**
+ * Apply pending database migrations when the database is on this machine. A pull that brings a new
+ * migration otherwise leaves the code ahead of the schema, and every request that touches the new
+ * columns fails with "Something went wrong".
+ */
+function migrateLocalDb() {
+  try {
+    execFileSync(process.execPath, [join(root, 'scripts', 'db.mjs'), 'migrate', '--local-only'], { cwd: root, stdio: 'inherit' });
+  } catch {
+    console.error('[dev] automatic migration did not run; the app may fail until you run: npm run db:migrate');
+  }
+}
+
+migrateLocalDb();
 
 const running = findExpoServers();
 for (const s of running) {
