@@ -61,3 +61,6 @@ docker-compose.override.yml
 # Firebase service account keys (server secret). GoogleService-Info.plist / google-services.json are app config, not secrets.
 *firebase-adminsdk*.json
 firebase/service-account*.json
+
+# Offstage iOS simulator run output
+offstage-out/
