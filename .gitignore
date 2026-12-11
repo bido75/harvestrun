@@ -57,3 +57,6 @@ service-account*.json
 
 # this PC's port remaps (see docker-compose.yml for the defaults)
 docker-compose.override.yml
+
+# Offstage iOS simulator run output
+offstage-out/
