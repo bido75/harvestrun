@@ -1,0 +1,33 @@
+# Runs the HarvestRun watchdog (re-dispatch, prep delays, shift escalation, batch routes) on a schedule.
+# Needs two repository secrets before it does anything:
+#   WATCHDOG_URL  the production base URL, e.g. https://app.example.com (no trailing slash)
+#   CRON_SECRET   the same value the production server has in its CRON_SECRET setting
+# With either missing the job exits without calling anything.
+# GitHub runs schedules at 5-minute minimum and may delay them; the in-app watchdog is designed for every 60 s.
+name: Watchdog cron
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      WATCHDOG_URL: ${{ secrets.WATCHDOG_URL }}
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+    steps:
+      - name: Call the watchdog
+        run: |
+          if [ -z "$WATCHDOG_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "WATCHDOG_URL or CRON_SECRET is not set; skipping."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 60 -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$WATCHDOG_URL/api/v1/cron/watchdog"
