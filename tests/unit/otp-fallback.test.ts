@@ -1,9 +1,11 @@
-import { createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  backupPlan, confirmPhoneCode, isProviderFailure, OtpTimeoutError, sendPhoneCode, startBackup, type FallbackOptions, type OtpDeps,
+  backupPlan, callAvailable, confirmPhoneCode, isProviderFailure, OtpTimeoutError, sendPhoneCode, startBackup,
+  type FallbackOptions, type FirebasePhoneClient, type OtpDeps,
 } from '@/lib/auth/otp-fallback';
-import { resetFirebaseKeyCache, verifyFirebasePhoneToken } from '@/server/providers/otp-fallback';
+import {
+  checkFirebasePhoneClaims, FIREBASE_MAX_AUTH_AGE_S, firebaseErrorReason, verifyFirebasePhoneToken, type FirebaseIdClaims,
+} from '@/server/providers/otp-fallback';
 
 const PHONE = '+15555550123';
 const WITH_BACKUP: FallbackOptions = { providers: ['twilio_verify'], channels: ['sms', 'call'] };
@@ -96,53 +98,117 @@ describe('primary-first phone verification with runtime fallback', () => {
   });
 });
 
-describe('Firebase phone ID token verification (server side)', () => {
+describe('Firebase Phone Auth as the first backup (app side)', () => {
+  const BOTH: FallbackOptions = { providers: ['firebase_phone', 'twilio_verify'], channels: ['sms', 'call'] };
+  const FIREBASE_ONLY: FallbackOptions = { providers: ['firebase_phone'], channels: ['sms'] };
+  function fakeFirebase(opts: { available?: boolean; sendError?: unknown; confirmError?: unknown } = {}) {
+    const sent: string[] = [];
+    const client: FirebasePhoneClient = {
+      available: () => opts.available ?? true,
+      async send(phone) {
+        sent.push(phone);
+        if (opts.sendError) throw opts.sendError;
+        return { async confirm(code) { if (opts.confirmError) throw opts.confirmError; return `firebase-id-token-for:${phone}:${code}`; } };
+      },
+    };
+    return { client, sent };
+  }
+
+  it('fails over from the primary text to Firebase, telling the server first, then verifies the Firebase ID token', async () => {
+    const fb = fakeFirebase();
+    const bodies: Record<string, unknown> = {};
+    const d = { ...deps({
+      '/api/auth/request-phone-code': () => { throw httpError(503, 'sms down'); },
+      '/api/auth/otp-fallback-start': (b) => { bodies.start = b; return { sent: true, retry_after_s: 30 }; },
+      '/api/auth/verify-otp-fallback': (b) => { bodies.verify = b; return { access_token: 'fresh.jwt', expires_in: 900 }; },
+    }, BOTH), firebase: fb.client };
+    const path = await sendPhoneCode(d, PHONE, 'onboarding');
+    expect(path).toMatchObject({ kind: 'fallback', provider: 'firebase_phone', reason: 'primary_error' });
+    expect(bodies.start).toMatchObject({ phone: PHONE, provider: 'firebase_phone' });
+    expect(fb.sent).toEqual([PHONE]);
+    const r = await confirmPhoneCode(d, path, PHONE, 'onboarding', '654321');
+    expect(r).toMatchObject({ path: 'fallback', access_token: 'fresh.jwt' });
+    expect(bodies.verify).toEqual({ phone: PHONE, purpose: 'onboarding', provider: 'firebase_phone', id_token: `firebase-id-token-for:${PHONE}:654321`, mfa_ticket: undefined });
+  });
+
+  it('does not text through Firebase when the server refuses the start (rate limit)', async () => {
+    const fb = fakeFirebase();
+    const d = { ...deps({ '/api/auth/otp-fallback-start': () => { throw httpError(429, 'slow down'); } }, BOTH), firebase: fb.client };
+    await expect(startBackup(d, PHONE, 'recovery')).rejects.toThrow('slow down');
+    expect(fb.sent).toEqual([]);
+  });
+
+  it('falls back to Twilio Verify when Firebase cannot send (reCAPTCHA blocked) or is not in this build', async () => {
+    const starts: unknown[] = [];
+    const handlers = { '/api/auth/otp-fallback-start': (b: unknown) => { starts.push(b); return { sent: true }; } };
+    const blocked = fakeFirebase({ sendError: Object.assign(new Error('recaptcha'), { code: 'auth/captcha-check-failed' }) });
+    expect(await startBackup({ ...deps(handlers, BOTH), firebase: blocked.client }, PHONE, 'onboarding'))
+      .toMatchObject({ provider: 'twilio_verify', channel: 'sms' });
+    expect(await startBackup({ ...deps(handlers, BOTH), firebase: fakeFirebase({ available: false }).client }, PHONE, 'onboarding'))
+      .toMatchObject({ provider: 'twilio_verify' });
+    expect(starts.map((b) => (b as { provider: string }).provider)).toEqual(['firebase_phone', 'twilio_verify', 'twilio_verify']);
+  });
+
+  it('uses Twilio Verify for voice calls even when Firebase is available', async () => {
+    const fb = fakeFirebase();
+    const d = { ...deps({ '/api/auth/otp-fallback-start': () => ({ sent: true }) }, BOTH), firebase: fb.client };
+    expect(await startBackup(d, PHONE, 'onboarding', 'call')).toMatchObject({ provider: 'twilio_verify', channel: 'call' });
+    expect(fb.sent).toEqual([]);
+    expect(callAvailable(FIREBASE_ONLY)).toBe(false);
+    expect(callAvailable(BOTH)).toBe(true);
+  });
+
+  it('reports a plain error when Firebase fails and there is no second backup; web then offers email', async () => {
+    const fb = fakeFirebase({ sendError: Object.assign(new Error('x'), { code: 'auth/network-request-failed' }) });
+    const d = { ...deps({ '/api/auth/otp-fallback-start': () => ({ sent: true }) }, FIREBASE_ONLY), firebase: fb.client };
+    await expect(startBackup(d, PHONE, 'onboarding')).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/No connection/) });
+    expect(backupPlan('web', FIREBASE_ONLY, fakeFirebase({ available: false }).client)).toBe('email_on_web');
+    expect(backupPlan('web', FIREBASE_ONLY, fb.client)).toBe('phone_otp');
+  });
+
+  it('turns a wrong Firebase code into a plain 401 without calling the server', async () => {
+    const fb = fakeFirebase({ confirmError: Object.assign(new Error('bad'), { code: 'auth/invalid-verification-code' }) });
+    const d = { ...deps({ '/api/auth/otp-fallback-start': () => ({ sent: true }) }, BOTH), firebase: fb.client };
+    const path = await startBackup(d, PHONE, 'onboarding');
+    await expect(confirmPhoneCode(d, path, PHONE, 'onboarding', '000000')).rejects.toMatchObject({ status: 401, message: expect.stringMatching(/wrong/) });
+    expect(d.calls).not.toContain('/api/auth/verify-otp-fallback');
+  });
+});
+
+describe('Firebase ID token checks after Firebase Admin verifyIdToken (server side)', () => {
   const PROJECT = 'harvestrun-test';
   const NOW = 1_800_000_000;
-  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const other = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  // Google publishes X.509 certificates; createPublicKey also accepts a PEM public key, which is enough here.
-  const fetchCerts = vi.fn(async () => ({ certs: { k1: publicKey.export({ type: 'spki', format: 'pem' }).toString() }, maxAgeS: 3600 }));
-  afterEach(() => { resetFirebaseKeyCache(); fetchCerts.mockClear(); });
+  const claims = (o: Partial<FirebaseIdClaims> = {}): FirebaseIdClaims => ({
+    iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, sub: 'firebase-uid-1', iat: NOW - 10, exp: NOW + 3000, auth_time: NOW - 10,
+    phone_number: PHONE, firebase: { sign_in_provider: 'phone' }, ...o,
+  });
+  const check = (t: FirebaseIdClaims, phone = PHONE) => checkFirebasePhoneClaims(t, phone, { projectId: PROJECT, nowS: NOW });
 
-  const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  function token(claims: Record<string, unknown> = {}, header: Record<string, unknown> = {}, key: KeyObject = privateKey) {
-    const h = b64({ alg: 'RS256', kid: 'k1', typ: 'JWT', ...header });
-    const p = b64({
-      iss: `https://securetoken.google.com/${PROJECT}`, aud: PROJECT, sub: 'firebase-uid-1', iat: NOW - 10, exp: NOW + 3000, auth_time: NOW - 10,
-      phone_number: PHONE, firebase: { sign_in_provider: 'phone', identities: { phone: [PHONE] } }, ...claims,
-    });
-    const s = createSign('RSA-SHA256').update(`${h}.${p}`).sign(key).toString('base64url');
-    return `${h}.${p}.${s}`;
-  }
-  const check = (t: string, phone = PHONE) => verifyFirebasePhoneToken(t, phone, { projectId: PROJECT, fetchCerts, nowMs: NOW * 1000 });
-
-  it('accepts a valid phone token for the exact number', async () => {
-    expect(await check(token())).toEqual({ ok: true });
+  it('accepts a fresh phone sign-in for the exact E.164 number', () => {
+    expect(check(claims())).toEqual({ ok: true });
   });
-  it('rejects a mismatched phone number', async () => {
-    expect(await check(token(), '+15555550999')).toEqual({ ok: false, reason: 'phone_mismatch' });
+  it('rejects another number, including the same digits formatted differently', () => {
+    expect(check(claims(), '+15555550999')).toEqual({ ok: false, reason: 'phone_mismatch' });
+    expect(check(claims({ phone_number: '15555550123' }))).toEqual({ ok: false, reason: 'phone_mismatch' });
+    expect(check(claims({ phone_number: undefined }))).toEqual({ ok: false, reason: 'phone_mismatch' });
   });
-  it('rejects expired, wrong-audience, wrong-issuer and future tokens', async () => {
-    expect(await check(token({ exp: NOW - 120 }))).toMatchObject({ reason: 'expired' });
-    expect(await check(token({ aud: 'someone-else' }))).toMatchObject({ reason: 'wrong_audience' });
-    expect(await check(token({ iss: 'https://evil.example' }))).toMatchObject({ reason: 'wrong_issuer' });
-    expect(await check(token({ iat: NOW + 600 }))).toMatchObject({ reason: 'issued_in_future' });
-    expect(await check(token({ sub: '' }))).toMatchObject({ reason: 'missing_subject' });
+  it('rejects other projects, other issuers, expired tokens, non-phone sign-ins and stale sign-ins', () => {
+    expect(check(claims({ aud: 'someone-else' }))).toMatchObject({ reason: 'wrong_audience' });
+    expect(check(claims({ iss: 'https://evil.example' }))).toMatchObject({ reason: 'wrong_issuer' });
+    expect(check(claims({ exp: NOW - 1 }))).toMatchObject({ reason: 'expired' });
+    expect(check(claims({ firebase: { sign_in_provider: 'password' } }))).toMatchObject({ reason: 'not_a_phone_sign_in' });
+    expect(check(claims({ auth_time: NOW - FIREBASE_MAX_AUTH_AGE_S - 1 }))).toMatchObject({ reason: 'stale_sign_in' });
   });
-  it('rejects tokens that are not a phone sign-in', async () => {
-    expect(await check(token({ firebase: { sign_in_provider: 'password' } }))).toMatchObject({ reason: 'not_a_phone_sign_in' });
-  });
-  it('rejects bad signatures, unknown keys, other algorithms and a client-made "verified" token', async () => {
-    expect(await check(token({}, {}, other.privateKey))).toMatchObject({ reason: 'bad_signature' });
-    expect(await check(token({}, { kid: 'nope' }))).toMatchObject({ reason: 'unknown_key' });
-    expect(await check(token({}, { alg: 'HS256' }))).toMatchObject({ reason: 'bad_algorithm' });
-    const unsigned = `${b64({ alg: 'none' })}.${b64({ phone_number: PHONE, phoneVerified: true })}.`;
-    expect(await check(unsigned)).toMatchObject({ ok: false });
-    expect(await check('not-a-token')).toMatchObject({ reason: 'malformed_token' });
-  });
-  it('reports the provider as unavailable when Google keys cannot be fetched', async () => {
-    const r = await verifyFirebasePhoneToken(token(), PHONE, { projectId: PROJECT, nowMs: NOW * 1000, fetchCerts: async () => { throw new Error('offline'); } });
-    expect(r).toEqual({ ok: false, reason: 'provider_unavailable' });
+  it('maps Firebase Admin rejections; key-fetch and network failures are "unavailable", not "wrong"', async () => {
+    const fail = (code: string, message = 'x') => async () => { throw Object.assign(new Error(message), { code }); };
+    const run = (verifier: () => Promise<FirebaseIdClaims>) => verifyFirebasePhoneToken('tok', PHONE, { projectId: PROJECT, verifier, nowS: NOW });
+    expect(await run(fail('auth/id-token-expired'))).toEqual({ ok: false, reason: 'expired' });
+    expect(await run(fail('auth/id-token-revoked'))).toEqual({ ok: false, reason: 'revoked' });
+    expect(await run(fail('auth/argument-error', 'Firebase ID token has invalid signature.'))).toEqual({ ok: false, reason: 'invalid_token' });
+    expect(await run(fail('auth/argument-error', 'Error fetching public keys for Google certs: getaddrinfo ENOTFOUND'))).toEqual({ ok: false, reason: 'provider_unavailable' });
+    expect(firebaseErrorReason(new Error('no code'))).toBe('invalid_token');
+    const verifier = vi.fn(async () => claims());
+    expect(await run(verifier)).toEqual({ ok: true });
+    expect(verifier).toHaveBeenCalledWith('tok');
   });
 });

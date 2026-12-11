@@ -5,7 +5,8 @@ import { Platform, Text, View } from 'react-native';
 import { colors } from '@/constants/theme';
 import { Badge, Button, Card, Field, H3, Notice, P, Row, ToggleRow } from '@/components/ui';
 import { api, auth } from '@/lib/api';
-import { backupPlan, confirmPhoneCode, describePath, sendPhoneCode, startBackup, type FallbackOptions, type VerifyPath } from '@/lib/auth/otp-fallback';
+import { firebasePhone } from '@/lib/auth/firebase-phone';
+import { backupPlan, callAvailable, confirmPhoneCode, describePath, sendPhoneCode, startBackup, type FallbackOptions, type VerifyPath } from '@/lib/auth/otp-fallback';
 import { useAction } from '@/lib/hooks';
 import { useApi } from '@/lib/use-api';
 
@@ -141,9 +142,10 @@ export function AgreementsStep({ role, onAccepted }: { role: 'gig_worker' | 'far
 }
 
 /**
- * Phone verification, primary first: our own SMS code, then the backup service (Twilio Verify) automatically when
- * that text fails, takes too long or does not go out. "Use backup OTP verification" switches by hand (text or call).
- * Rules: src/lib/auth/otp-fallback.ts.
+ * Phone verification, primary first: our own SMS code, then the backup automatically when that text fails, takes
+ * too long or does not go out. The backup is Firebase Phone Auth (invisible reCAPTCHA on web), then Twilio Verify.
+ * "Use backup OTP verification" switches by hand (text, or a call through Twilio Verify). On web, when no backup
+ * can run, the user is pointed to email. Rules: src/lib/auth/otp-fallback.ts.
  */
 export function PhoneVerify({ phone, onDone, purpose = 'onboarding' }: { phone: string | null; onDone: () => Promise<void> | void; purpose?: 'onboarding' | 'phone_change' }) {
   const [number, setNumber] = useState(phone ?? '');
@@ -151,22 +153,37 @@ export function PhoneVerify({ phone, onDone, purpose = 'onboarding' }: { phone: 
   const [code, setCode] = useState('');
   const { data: options } = useApi<FallbackOptions>('/api/auth/otp-fallback-options', 0);
   const { run, busy, error } = useAction();
-  const deps = { post: api.post, options: options ?? null };
+  const [backupFailed, setBackupFailed] = useState(false);
+  const deps = { post: api.post, options: options ?? null, firebase: firebasePhone };
   const valid = /^\+[1-9]\d{7,14}$/.test(number);
-  const plan = backupPlan(Platform.OS, options ?? null);
+  const plan = backupPlan(Platform.OS, options ?? null, firebasePhone);
+  /** Runs a send; on web a failed backup (e.g. reCAPTCHA blocked) also shows the email route. */
+  const send = (key: string, fn: () => Promise<VerifyPath>) => run(key, async () => {
+    try {
+      setPath(await fn());
+      setCode('');
+      setBackupFailed(false);
+    } catch (e) {
+      if (Platform.OS === 'web' && (e as { status?: number }).status === 503) setBackupFailed(true);
+      throw e;
+    }
+  });
   return (
     <View style={{ gap: 8 }}>
       <Field label="Mobile number" value={number} onChangeText={(v) => { setNumber(v); setPath(null); }} keyboardType="phone-pad" placeholder="+15555550123" />
       <Button title={path ? 'Send a new code' : 'Text me a code'} variant={path ? 'secondary' : 'primary'} busy={busy === 'send'} disabled={!valid}
-        onPress={() => run('send', async () => { setPath(await sendPhoneCode(deps, number, purpose)); setCode(''); })} />
+        onPress={() => send('send', () => sendPhoneCode(deps, number, purpose))} />
       {plan === 'phone_otp' ? (
         <Row wrap gap={6}>
           <Button small variant="ghost" title="Use backup OTP verification" busy={busy === 'backup'} disabled={!valid}
-            onPress={() => run('backup', async () => { setPath(await startBackup(deps, number, purpose, 'sms')); setCode(''); })} />
-          <Button small variant="ghost" title="Call me with a code" busy={busy === 'call'} disabled={!valid}
-            onPress={() => run('call', async () => { setPath(await startBackup(deps, number, purpose, 'call')); setCode(''); })} />
+            onPress={() => send('backup', () => startBackup(deps, number, purpose, 'sms'))} />
+          {callAvailable(options ?? null) ? (
+            <Button small variant="ghost" title="Call me with a code" busy={busy === 'call'} disabled={!valid}
+              onPress={() => send('call', () => startBackup(deps, number, purpose, 'call'))} />
+          ) : null}
         </Row>
-      ) : plan === 'email_on_web' ? (
+      ) : null}
+      {plan === 'email_on_web' || backupFailed ? (
         <P small muted>If the text does not arrive, finish phone verification in the HarvestRun mobile app. Your email stays your sign-in on the web.</P>
       ) : null}
       {path ? (

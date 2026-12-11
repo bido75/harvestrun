@@ -23,9 +23,11 @@ export const auth = {
   otpFallbackStart: z.object({
     phone: zE164,
     purpose: z.enum(['onboarding', 'phone_change', 'recovery', 'mfa_fallback']),
+    // firebase_phone: the app sends the text with Firebase; this call only checks eligibility and rate limits.
+    provider: z.enum(['twilio_verify', 'firebase_phone']).default('twilio_verify'),
     channel: z.enum(['sms', 'call']).default('sms'),
     mfa_ticket: z.string().min(10).max(2000).optional(),
-  }),
+  }).refine((b) => b.provider === 'twilio_verify' || b.channel === 'sms', { message: 'Voice calls use twilio_verify' }),
   otpFallbackVerify: z.object({
     phone: zE164,
     purpose: z.enum(['onboarding', 'phone_change', 'recovery', 'mfa_fallback']),

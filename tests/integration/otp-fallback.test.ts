@@ -157,6 +157,35 @@ describe('server-side verification only', () => {
 });
 
 describe('rate limits and cooldowns', () => {
+  it('fails over to Firebase Phone Auth first: server records and rate-limits the start, the app texts, the server verifies the ID token', async () => {
+    const w = await signUp(['gig_worker'], 'Fia Firebase');
+    const phone = uniquePhone();
+    const before = sentTo.length;
+    const texted: string[] = [];
+    const firebase = {
+      available: () => true,
+      async send(p: string) { texted.push(p); return { confirm: async () => `firebase-good-token:${p}` }; },
+    };
+    const d = { ...appDeps(w.token, async () => ({ sent: false }), { providers: ['firebase_phone', 'twilio_verify'], channels: ['sms', 'call'] }), firebase };
+    const path = await sendPhoneCode(d, phone, 'onboarding');
+    expect(path).toMatchObject({ kind: 'fallback', provider: 'firebase_phone', reason: 'primary_not_delivered' });
+    expect(texted).toEqual([phone]);
+    expect(sentTo.length).toBe(before); // the server did not send anything itself
+    const r = await confirmPhoneCode(d, path, phone, 'onboarding', '123456');
+    expect(claims(r.access_token!)).toMatchObject({ phone_verified: true, sid: claims(w.token).sid });
+    expect((await sql('select phone, phone_verified_via from users where id = $1', [w.id]))[0]).toMatchObject({ phone, phone_verified_via: 'otp_fallback' });
+    expect(await events(phone)).toEqual([
+      { status: 'started', purpose: 'onboarding', provider: 'firebase_phone', reason: 'client_sends' },
+      { status: 'verified', purpose: 'onboarding', provider: 'firebase_phone', reason: null },
+    ]);
+    expect((await sql("select data from audit_log where actor_id = $1 and action = 'user.phone_verified'", [w.id]))[0].data).toMatchObject({ provider: 'firebase_phone' });
+    // The cooldown applies to Firebase starts too, so the app can't be used to pump texts.
+    const again = await auth('otp-fallback-start', { phone, purpose: 'onboarding', provider: 'firebase_phone' }, w.token);
+    expect(again.status).toBe(429);
+    // Voice calls are Twilio Verify only.
+    expect((await auth('otp-fallback-start', { phone: uniquePhone(), purpose: 'onboarding', provider: 'firebase_phone', channel: 'call' }, w.token)).status).toBe(400);
+  });
+
   it('enforces the cooldown between sends', async () => {
     const w = await signUp(['customer']);
     const phone = uniquePhone();
@@ -241,7 +270,7 @@ describe('recovery and lost authenticator', () => {
     const ticket = login.json.mfa_ticket as string;
     expect((await auth('otp-fallback-start', { phone: uniquePhone(), purpose: 'mfa_fallback', mfa_ticket: ticket })).status).toBe(401);
     expect((await auth('otp-fallback-start', { phone, purpose: 'mfa_fallback' })).status).toBe(401);
-    const path = await startBackup({ options: null, post: async <T,>(p: string, b?: unknown) => (await auth(p.replace('/api/auth/', ''), b)).json as T }, phone, 'mfa_fallback', 'sms', 'user_requested', ticket);
+    const path = await startBackup({ options: { providers: ['twilio_verify'], channels: ['sms', 'call'] }, post: async <T,>(p: string, b?: unknown) => (await auth(p.replace('/api/auth/', ''), b)).json as T }, phone, 'mfa_fallback', 'sms', 'user_requested', ticket);
     expect(path.kind).toBe('fallback');
     const r = await auth('verify-otp-fallback', { phone, purpose: 'mfa_fallback', provider: 'twilio_verify', code: CODE, mfa_ticket: ticket });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
@@ -266,6 +295,8 @@ describe('configuration', () => {
   it('reports the providers and hides the option when none is configured', async () => {
     const r = await call(authRoute.GET, 'GET', '/api/auth/otp-fallback-options', { params: { action: 'otp-fallback-options' } });
     expect(r.json).toEqual({ providers: ['twilio_verify', 'firebase_phone'], channels: ['sms', 'call'] });
+    setOtpFallbackProvidersForTests({ ...fake, available: () => ['firebase_phone'] });
+    expect((await call(authRoute.GET, 'GET', '/api/auth/otp-fallback-options', { params: { action: 'otp-fallback-options' } })).json).toEqual({ providers: ['firebase_phone'], channels: ['sms'] });
     setOtpFallbackProvidersForTests(null); // real providers, no keys in tests
     const off = await call(authRoute.GET, 'GET', '/api/auth/otp-fallback-options', { params: { action: 'otp-fallback-options' } });
     expect(off.json).toEqual({ providers: [], channels: [] });

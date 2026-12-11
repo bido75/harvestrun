@@ -118,16 +118,21 @@ const rateLimited = (retryAfterS = 3600) =>
 /** Which backup providers this server offers (the app hides the option when the list is empty). */
 export function fallbackOptions() {
   const providers = otpProviders().available();
-  return { providers, channels: providers.includes('twilio_verify') ? (['sms', 'call'] as FallbackChannel[]) : [] };
+  // Providers in order of preference (Firebase first). Voice calls come from Twilio Verify only.
+  return { providers, channels: (providers.includes('twilio_verify') ? ['sms', 'call'] : providers.length ? ['sms'] : []) as FallbackChannel[] };
 }
 
-/** Sends a backup code (server-driven providers). Answers the same way for unknown numbers on recovery. */
+/**
+ * Starts a backup verification. twilio_verify: the server sends the code. firebase_phone: the app sends it with
+ * Firebase right after this call, so here we only check eligibility and rate limits and record the attempt.
+ * Answers the same way for unknown numbers on recovery.
+ */
 export async function startFallback(
-  input: { phone: string; purpose: OtpPurpose; channel: FallbackChannel; mfa_ticket?: string },
+  input: { phone: string; purpose: OtpPurpose; provider?: FallbackProvider; channel: FallbackChannel; mfa_ticket?: string },
   ctx: AuthContext | null, meta: OtpMeta,
 ) {
-  assertProviderAvailable('twilio_verify');
-  const provider: FallbackProvider = 'twilio_verify';
+  const provider: FallbackProvider = input.provider ?? 'twilio_verify';
+  assertProviderAvailable(provider);
   // Decide and record limit hits in one committed transaction, then throw after commit.
   const decision = await asService(async (c) => {
     const subject = await resolveSubject(c, input.purpose, input.phone, ctx, input.mfa_ticket);
@@ -154,7 +159,12 @@ export async function startFallback(
       throw new HttpError(403, 'Admin accounts must use the authenticator app. Ask a super admin to reset two-step sign-in.', 'two_step_required');
     }
     if (input.purpose === 'mfa_fallback') throw unauthorized('Use the verified phone number on this account');
-    // recovery: no account enumeration and no SMS pumping to unknown numbers.
+    // recovery: no account enumeration and no SMS pumping to unknown numbers (Twilio). For Firebase the app sends
+    // anyway, so the answer looks the same; Firebase's own app checks and our per-IP limit cap that traffic.
+    return { sent: true, ...base };
+  }
+  if (provider === 'firebase_phone') {
+    await asService((c) => record(c, { userId: subject.userId, phone: input.phone, purpose: input.purpose, provider, channel: 'sms', status: 'started', reason: 'client_sends' }, meta));
     return { sent: true, ...base };
   }
   const sent = await otpProviders().start(provider, input.phone, input.channel);

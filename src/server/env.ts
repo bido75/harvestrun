@@ -50,6 +50,8 @@ export const env = {
   otpFallback: {
     twilioVerifyServiceSid: read('TWILIO_VERIFY_SERVICE_SID'),
     firebaseProjectId: read('FIREBASE_PROJECT_ID'),
+    // Optional service account (the JSON key, on one line). Adds the "session not revoked" check.
+    firebaseServiceAccountJson: read('FIREBASE_SERVICE_ACCOUNT_JSON'),
     providerTimeoutMs: Number(read('OTP_FALLBACK_PROVIDER_TIMEOUT_MS') ?? 8000),
   },
   cronSecret: read('CRON_SECRET'),
@@ -65,7 +67,7 @@ export const modes = () => ({
   payments: env.stripeSecretKey ? (env.stripeSecretKey.startsWith('sk_live') ? 'stripe-live' : 'stripe-test') : 'ledger',
   maps: env.mapboxToken ? 'mapbox' : 'estimate',
   sms: env.twilioSid && env.twilioToken && env.twilioFrom ? 'twilio' : 'in-app',
-  otp_fallback: [env.twilioSid && env.twilioToken && env.otpFallback.twilioVerifyServiceSid ? 'twilio-verify' : null, env.otpFallback.firebaseProjectId ? 'firebase-phone' : null]
+  otp_fallback: [env.otpFallback.firebaseProjectId ? 'firebase-phone' : null, env.twilioSid && env.twilioToken && env.otpFallback.twilioVerifyServiceSid ? 'twilio-verify' : null]
     .filter(Boolean).join('+') || 'off',
   email: env.resendKey ? 'resend' : env.devAuthCodes ? 'dev-codes' : 'disabled',
   storage: env.s3.bucket && env.s3.accessKeyId ? 's3' : 'local',

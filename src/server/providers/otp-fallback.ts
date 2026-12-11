@@ -4,12 +4,13 @@
 //   twilio_verify   Twilio Verify (its own sender pool, SMS or a voice call), so it still works when our own
 //                   SMS number is blocked, e.g. a toll-free number waiting for carrier verification. The server
 //                   starts the verification and checks the code; the result is bound to the E.164 number.
-//   firebase_phone  Firebase Phone Auth: the app completes the SMS step with Firebase and sends us the Firebase
-//                   ID token. We verify it here (RS256 signature against Google's published keys, issuer,
-//                   audience, expiry, issue time, auth time, sign-in provider and the exact phone_number).
+//   firebase_phone  Firebase Authentication Phone Auth: the app sends and confirms the code with Firebase (React
+//                   Native Firebase on iOS/Android, the Firebase JS SDK with invisible reCAPTCHA on web) and sends
+//                   us the Firebase ID token. Firebase Admin verifyIdToken checks signature, expiry, issuer and
+//                   audience (= project ID); we then require a fresh phone sign-in for the exact E.164 number.
 //
 // Nothing here trusts a client-side "verified" flag: a provider must vouch for the exact number.
-import { createPublicKey, createVerify, type KeyObject } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { env } from '../env';
 import { HttpError } from '../errors';
 import { log } from '../http';
@@ -49,78 +50,91 @@ async function twilioVerify<T>(path: string, form: Record<string, string>): Prom
 }
 
 // ---------------------------------------------------------------------------
-// Firebase ID token verification (no firebase-admin dependency)
+// Firebase Phone Auth: Firebase Admin verifyIdToken, then our own phone checks
 // ---------------------------------------------------------------------------
-const GOOGLE_CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-const CLOCK_SKEW_S = 60;
-
-export type CertFetcher = () => Promise<{ certs: Record<string, string>; maxAgeS: number }>;
-
-const fetchGoogleCerts: CertFetcher = async () => {
-  const res = await fetch(GOOGLE_CERTS_URL, { signal: AbortSignal.timeout(env.otpFallback.providerTimeoutMs) });
-  if (!res.ok) throw new Error(`google certs ${res.status}`);
-  const maxAge = /max-age=(\d+)/.exec(res.headers.get('cache-control') ?? '')?.[1];
-  return { certs: (await res.json()) as Record<string, string>, maxAgeS: maxAge ? Number(maxAge) : 3600 };
-};
-
-let certCache: { keys: Map<string, KeyObject>; until: number } | null = null;
-
-async function publicKeyFor(kid: string, fetcher: CertFetcher, nowMs: number): Promise<KeyObject | null> {
-  if (!certCache || certCache.until < nowMs || !certCache.keys.has(kid)) {
-    const { certs, maxAgeS } = await fetcher();
-    certCache = { keys: new Map(Object.entries(certs).map(([k, pem]) => [k, createPublicKey(pem)])), until: nowMs + maxAgeS * 1000 };
-  }
-  return certCache.keys.get(kid) ?? null;
+/** The claims we read from a verified Firebase ID token (a subset of firebase-admin's DecodedIdToken). */
+export interface FirebaseIdClaims {
+  aud: string;
+  iss: string;
+  sub: string;
+  exp: number;
+  iat: number;
+  auth_time: number;
+  phone_number?: string;
+  firebase: { sign_in_provider: string };
 }
+/** Verifies signature, expiry, issuer and audience. In production this is firebase-admin's verifyIdToken. */
+export type FirebaseTokenVerifier = (idToken: string) => Promise<FirebaseIdClaims>;
 
-/** Test seam: forget cached Google keys. */
-export function resetFirebaseKeyCache() {
-  certCache = null;
-}
+/** A Firebase phone sign-in older than this can't verify a number here: the user must have just typed the code. */
+export const FIREBASE_MAX_AUTH_AGE_S = 10 * 60;
 
 /**
- * Verifies a Firebase Auth ID token for a phone sign-in and that it vouches for exactly `phone` (E.164).
- * Follows Firebase's "verify ID tokens using a third-party JWT library" rules.
+ * Checks a token Firebase Admin already verified: it must be a phone sign-in for this project, completed in the
+ * last few minutes, for exactly `phone` (E.164, character for character).
  */
-export async function verifyFirebasePhoneToken(
-  token: string, phone: string, opts: { projectId: string; fetchCerts?: CertFetcher; nowMs?: number },
-): Promise<ProviderCheck> {
-  const nowMs = opts.nowMs ?? Date.now();
-  const now = Math.floor(nowMs / 1000);
-  const parts = token.split('.');
-  if (parts.length !== 3) return { ok: false, reason: 'malformed_token' };
-  let header: { alg?: string; kid?: string };
-  let p: Record<string, unknown>;
-  try {
-    header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-    p = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-  } catch {
-    return { ok: false, reason: 'malformed_token' };
-  }
-  if (header.alg !== 'RS256' || !header.kid) return { ok: false, reason: 'bad_algorithm' };
-  let key: KeyObject | null;
-  try {
-    key = await publicKeyFor(header.kid, opts.fetchCerts ?? fetchGoogleCerts, nowMs);
-  } catch (e) {
-    log('warn', { msg: 'firebase certs unavailable', error: String(e) });
-    return { ok: false, reason: 'provider_unavailable' };
-  }
-  if (!key) return { ok: false, reason: 'unknown_key' };
-  const v = createVerify('RSA-SHA256');
-  v.update(`${parts[0]}.${parts[1]}`);
-  if (!v.verify(key, Buffer.from(parts[2], 'base64url'))) return { ok: false, reason: 'bad_signature' };
-
-  const num = (k: string) => (typeof p[k] === 'number' ? (p[k] as number) : NaN);
-  if (p.aud !== opts.projectId) return { ok: false, reason: 'wrong_audience' };
-  if (p.iss !== `https://securetoken.google.com/${opts.projectId}`) return { ok: false, reason: 'wrong_issuer' };
-  if (!(num('exp') > now - CLOCK_SKEW_S)) return { ok: false, reason: 'expired' };
-  if (!(num('iat') <= now + CLOCK_SKEW_S)) return { ok: false, reason: 'issued_in_future' };
-  if (!(num('auth_time') <= now + CLOCK_SKEW_S)) return { ok: false, reason: 'auth_time_in_future' };
-  if (typeof p.sub !== 'string' || !p.sub || p.sub.length > 128) return { ok: false, reason: 'missing_subject' };
-  const provider = (p.firebase as { sign_in_provider?: string } | undefined)?.sign_in_provider;
-  if (provider !== 'phone') return { ok: false, reason: 'not_a_phone_sign_in' };
-  if (p.phone_number !== phone) return { ok: false, reason: 'phone_mismatch' };
+export function checkFirebasePhoneClaims(t: FirebaseIdClaims, phone: string, opts: { projectId: string; nowS?: number }): ProviderCheck {
+  const now = opts.nowS ?? Math.floor(Date.now() / 1000);
+  if (t.aud !== opts.projectId) return { ok: false, reason: 'wrong_audience' };
+  if (t.iss !== `https://securetoken.google.com/${opts.projectId}`) return { ok: false, reason: 'wrong_issuer' };
+  if (!(t.exp > now)) return { ok: false, reason: 'expired' };
+  if (t.firebase?.sign_in_provider !== 'phone') return { ok: false, reason: 'not_a_phone_sign_in' };
+  if (!(now - t.auth_time <= FIREBASE_MAX_AUTH_AGE_S)) return { ok: false, reason: 'stale_sign_in' };
+  if (t.phone_number !== phone) return { ok: false, reason: 'phone_mismatch' };
   return { ok: true };
+}
+
+/** Maps a verifyIdToken rejection to our reasons. Key-fetch and network problems are "unavailable", not "wrong". */
+export function firebaseErrorReason(e: unknown): string {
+  const code = String((e as { code?: unknown })?.code ?? '');
+  const message = String((e as { message?: unknown })?.message ?? '');
+  if (code === 'auth/id-token-expired') return 'expired';
+  if (code === 'auth/id-token-revoked' || code === 'auth/user-disabled') return 'revoked';
+  if (/fetch|public keys|network|ECONN|ETIMEDOUT|socket/i.test(message) || code === 'app/network-error' || code === 'auth/internal-error') {
+    return 'provider_unavailable';
+  }
+  return 'invalid_token';
+}
+
+/** Verifies a Firebase ID token for a phone sign-in and that it vouches for exactly `phone`. */
+export async function verifyFirebasePhoneToken(
+  token: string, phone: string, opts: { projectId: string; verifier: FirebaseTokenVerifier; nowS?: number },
+): Promise<ProviderCheck> {
+  let claims: FirebaseIdClaims;
+  try {
+    claims = await opts.verifier(token);
+  } catch (e) {
+    const reason = firebaseErrorReason(e);
+    if (reason === 'provider_unavailable') log('warn', { msg: 'firebase token verification unavailable', error: String(e) });
+    return { ok: false, reason };
+  }
+  return checkFirebasePhoneClaims(claims, phone, opts);
+}
+
+let adminVerifier: FirebaseTokenVerifier | null = null;
+
+/**
+ * firebase-admin, loaded on first use. With a service account (FIREBASE_SERVICE_ACCOUNT_JSON or
+ * GOOGLE_APPLICATION_CREDENTIALS) it also checks that the Firebase session was not revoked; with only the
+ * project ID it still verifies signature, expiry, issuer and audience against Google's public keys.
+ */
+async function firebaseAdminVerifier(): Promise<FirebaseTokenVerifier> {
+  if (adminVerifier) return adminVerifier;
+  // Loaded with Node's own require, not through the Metro server bundle: bundling firebase-admin breaks its
+  // internal module cycles. The API server runs from the project root with node_modules installed (README).
+  const nodeRequire = createRequire(`${process.cwd()}/package.json`);
+  const { initializeApp, getApps, cert, applicationDefault } = nodeRequire('firebase-admin/app') as typeof import('firebase-admin/app');
+  const { getAuth } = nodeRequire('firebase-admin/auth') as typeof import('firebase-admin/auth');
+  const { firebaseProjectId: projectId, firebaseServiceAccountJson: saJson } = env.otpFallback;
+  const name = 'harvestrun-otp-fallback';
+  const withCredentials = !!(saJson || process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  const app = getApps().find((a) => a.name === name) ?? initializeApp({
+    projectId: projectId!,
+    ...(saJson ? { credential: cert(JSON.parse(saJson)) } : process.env.GOOGLE_APPLICATION_CREDENTIALS ? { credential: applicationDefault() } : {}),
+  }, name);
+  const auth = getAuth(app);
+  adminVerifier = async (idToken) => (await auth.verifyIdToken(idToken, withCredentials)) as unknown as FirebaseIdClaims;
+  return adminVerifier;
 }
 
 // ---------------------------------------------------------------------------
@@ -129,8 +143,9 @@ export async function verifyFirebasePhoneToken(
 const realProviders: OtpFallbackProviders = {
   available() {
     const out: FallbackProvider[] = [];
-    if (twilioConfigured()) out.push('twilio_verify');
+    // Order is preference: Firebase Phone Auth first, Twilio Verify (text or voice call) second.
     if (env.otpFallback.firebaseProjectId) out.push('firebase_phone');
+    if (twilioConfigured()) out.push('twilio_verify');
     return out;
   },
   async start(_provider, phone, channel) {
@@ -149,7 +164,14 @@ const realProviders: OtpFallbackProviders = {
     if (provider === 'firebase_phone') {
       if (!env.otpFallback.firebaseProjectId) return { ok: false, reason: 'not_configured' };
       if (!proof.id_token) return { ok: false, reason: 'missing_token' };
-      return verifyFirebasePhoneToken(proof.id_token, phone, { projectId: env.otpFallback.firebaseProjectId });
+      let verifier: FirebaseTokenVerifier;
+      try {
+        verifier = await firebaseAdminVerifier();
+      } catch (e) {
+        log('error', { msg: 'firebase admin init failed', error: String(e) });
+        return { ok: false, reason: 'provider_unavailable' };
+      }
+      return verifyFirebasePhoneToken(proof.id_token, phone, { projectId: env.otpFallback.firebaseProjectId, verifier });
     }
     if (!twilioConfigured()) return { ok: false, reason: 'not_configured' };
     if (!proof.code) return { ok: false, reason: 'missing_code' };
