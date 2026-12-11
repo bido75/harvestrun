@@ -27,7 +27,7 @@ if (localOnly) {
   let host = '';
   try { host = new URL(url).hostname; } catch { /* unparsable: treat as not local */ }
   if (!['localhost', '127.0.0.1', '::1', '[::1]'].includes(host)) {
-    console.log(`[db] DATABASE_URL is not on this machine (${host || 'unknown host'}); skipping automatic migrations. Run \`npm run db:migrate\` yourself.`);
+    console.log(`[db] DATABASE_URL is not on this machine; skipping automatic migrations. Run \`npm run db:migrate\` yourself.`);
     process.exit(0);
   }
 }
@@ -36,7 +36,7 @@ try {
   await client.connect();
 } catch (e) {
   if (!localOnly) throw e;
-  console.error(`[db] could not reach the local database (${e.code ?? e.message}); is Postgres running? Then run \`npm run db:migrate\`.`);
+  console.error(`[db] could not reach the local database (${e.code ?? 'connection failed'}); is Postgres running? Then run \`npm run db:migrate\`.`);
   process.exit(1);
 }
 
