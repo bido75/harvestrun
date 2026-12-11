@@ -18,7 +18,13 @@ function locate(pathVar, base64Var, fallback) {
   const b64 = env(base64Var);
   if (b64) {
     const content = Buffer.from(b64, 'base64');
-    if (!fs.existsSync(target) || !fs.readFileSync(target).equals(content)) fs.writeFileSync(target, content);
+    let current = null;
+    try {
+      current = fs.readFileSync(target);
+    } catch {
+      // not written yet
+    }
+    if (!current || !current.equals(content)) fs.writeFileSync(target, content);
   }
   return target;
 }
