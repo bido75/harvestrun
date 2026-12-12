@@ -10,11 +10,20 @@ import * as pricing from '@/server/services/delivery-pricing';
 import { runComplianceWatchdog } from '@/server/services/compliance-watchdog';
 import { runWatchdog } from '@/server/services/watchdog';
 import * as incidents from '@/server/services/incidents';
+import * as marketing from '@/server/services/marketing';
 import * as gates from '@/server/services/worker-gates';
 
 const note = z.string().trim().max(1000).nullish();
 const reason = z.string().trim().min(2).max(60);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const consentChannel = z.enum(['sms_transactional', 'sms_marketing', 'email_marketing']);
+const marketingFilter = z.object({
+  channel: consentChannel.optional(), status: z.enum(['opted_in', 'opted_out', 'never']).optional(), source: z.string().regex(/^[a-z_]{2,40}$/).optional(),
+  in_service_area: z.enum(['yes', 'no', 'unknown']).optional(), interested_as: z.enum(['customer', 'farmer', 'gig_worker']).optional(),
+  interest: z.string().regex(/^[a-z_]{2,40}$/).optional(), lead_status: z.enum(['new', 'engaged', 'customer', 'waitlist', 'unsubscribed']).optional(),
+  min_score: z.coerce.number().int().min(0).max(100).optional(), q: z.string().trim().max(100).optional(), since: date.optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(), offset: z.coerce.number().int().min(0).max(100000).optional(),
+});
 const assessment = z.object({
   nature_gravity: z.string().trim().min(3).max(1000),
   time_elapsed: z.string().trim().min(1).max(300),
@@ -52,6 +61,12 @@ const views: Record<string, ReturnType<typeof route<any, any>>> = {
     background_check_after_gigs: await gates.currentBackgroundAfterGigs(), auto_suspend_severe_reports: await incidents.autoSuspendPolicy() })),
   'incident-detail': route({ admin: 'safety.respond', query: z.object({ id: zId }) }, ({ query }) => incidents.incidentDetail(query.id)),
   finance: route({ admin: 'finance.view', query: z.object({ days: z.coerce.number().int().min(1).max(366).default(30) }) }, ({ query }) => console_.finance(query.days)),
+  // Marketing consent and qualified leads
+  marketing: route({ admin: 'marketing.read' }, () => marketing.adminOverview()),
+  'marketing-contacts': route({ admin: 'marketing.read', query: marketingFilter }, ({ query }) => marketing.adminContacts(query)),
+  'marketing-contact': route({ admin: 'marketing.read', query: z.object({ id: zId }) }, ({ query }) => marketing.adminContactHistory(query.id)),
+  'marketing-export': route({ admin: 'marketing.export', query: marketingFilter.extend({ channel: z.enum(['sms_marketing', 'email_marketing']) }) },
+    ({ ctx, query, ip }) => marketing.adminExport(ctx.userId, query.channel, { ...query, channel: undefined, status: undefined }, ip)),
 };
 
 /** POST /api/admin/:action. Sensitive permissions (refunds, payout holds, FCRA notices, commission, suspensions, team) also need a fresh step-up. */
@@ -155,6 +170,12 @@ const actions: Record<string, ReturnType<typeof route<any, any>>> = {
   // Users
   suspend: route({ admin: 'users.suspend', body: z.object({ user_id: zId, suspended: z.boolean(), reason_code: reason.default('policy_violation'), note }) },
     async ({ ctx, body, ip }) => console_.setUserSuspended(ctx.userId, body.user_id, { ...body, reason_code: body.suspended ? body.reason_code : 'reinstated' }, ip)),
+
+  // Marketing: confirms export rights (and asks for step-up) before the browser downloads the CSV.
+  'marketing-export-check': route({ admin: 'marketing.export' }, () => ({ ok: true })),
+  // Marketing: a support call asking us to stop texting or emailing someone.
+  'marketing-opt-out': route({ admin: 'marketing.manage', body: z.object({ contact_id: zId, channels: z.array(consentChannel).min(1).max(3), reason: z.string().trim().min(3).max(300) }) },
+    ({ ctx, body, ip }) => marketing.adminOptOut(ctx.userId, body.contact_id, body.channels, body.reason, ip)),
 };
 
 const miss = (what: string) => Response.json({ error: { code: 'not_found', message: notFound(what).message } }, { status: 404 });

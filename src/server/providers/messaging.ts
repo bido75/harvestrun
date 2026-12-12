@@ -53,3 +53,21 @@ export async function sendPush(tokens: string[], title: string, body: string, da
     return 'failed';
   }
 }
+
+/** Marketing email: own From address, plain text + optional HTML, extra headers (List-Unsubscribe). Returns the Resend id. */
+export async function sendMarketingEmail(p: { from: string; to: string; subject: string; text: string; html?: string; headers?: Record<string, string> }): Promise<{ status: 'sent' | 'skipped' | 'failed'; id?: string }> {
+  if (!env.resendKey) return { status: 'skipped' };
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.resendKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: p.from, to: p.to, subject: p.subject, text: p.text, html: p.html, headers: p.headers }),
+    });
+    if (!r.ok) throw new Error(`resend ${r.status}: ${await r.text()}`);
+    const j = (await r.json().catch(() => ({}))) as { id?: string };
+    return { status: 'sent', id: j.id };
+  } catch (e) {
+    log('error', { msg: 'marketing email send failed', error: String(e) });
+    return { status: 'failed' };
+  }
+}

@@ -55,6 +55,19 @@ export const env = {
     providerTimeoutMs: Number(read('OTP_FALLBACK_PROVIDER_TIMEOUT_MS') ?? 8000),
   },
   cronSecret: read('CRON_SECRET'),
+  // Marketing opt-in program (docs/compliance/SMS_MARKETING.md). Unset business details render as a
+  // visible [PLACEHOLDER] in the public pages and texts, and the admin Marketing screen lists them.
+  marketing: {
+    legalName: read('MARKETING_LEGAL_NAME'),
+    supportEmail: read('SUPPORT_EMAIL'),
+    supportPhone: read('SUPPORT_PHONE'),
+    postalAddress: read('MARKETING_POSTAL_ADDRESS'),
+    smsMaxPerMonth: Math.max(1, Math.min(60, Number(read('MARKETING_SMS_MAX_PER_MONTH') ?? 6) || 6)),
+    emailFrom: read('MARKETING_EMAIL_FROM'),
+    resendWebhookSecret: read('RESEND_WEBHOOK_SECRET'),
+    // On (default): Twilio Advanced Opt-Out sends the STOP/START/HELP replies, so the app stays silent on those.
+    twilioAdvancedOptOut: read('TWILIO_ADVANCED_OPT_OUT') !== '0',
+  },
   safetyOpsPhone: read('SAFETY_OPS_PHONE'),
   // On-device model files (.litertlm) the phone downloads after install. Blank = that model is not offered.
   deviceModelUrls: {

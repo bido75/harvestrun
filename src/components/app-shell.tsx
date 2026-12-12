@@ -1,6 +1,6 @@
 import { router, usePathname } from 'expo-router';
 import { useEffect, type ReactNode } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Platform, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space } from '@/constants/theme';
 import { watchWifiForDeviceModels } from '@/lib/ai/native-gemma';
@@ -8,6 +8,7 @@ import { api } from '@/lib/api';
 import { useRealtimeConnected } from '@/lib/realtime';
 import { useSession, type Role } from '@/lib/session';
 import { AvatarPassButton } from './id-pass';
+import { LegalFooter } from './marketing-consent';
 import { useIsWide } from './ui';
 
 const ROLE_TABS: { role: Role; href: string; label: string; short: string; emoji: string }[] = [
@@ -16,7 +17,10 @@ const ROLE_TABS: { role: Role; href: string; label: string; short: string; emoji
   { role: 'gig_worker', href: '/worker', label: '3. Gig Worker App', short: 'Gigs', emoji: '🚚' },
   { role: 'admin', href: '/admin', label: '4. Admin Ops', short: 'Admin', emoji: '🛡️' },
 ];
+/** Signed-out only: a signed-in visitor is sent on to the app. */
 const PUBLIC = ['/sign-in'];
+/** Open to everyone, signed in or not: carrier reviewers must reach these without an account. */
+export const OPEN = ['/welcome', '/subscribe', '/sms-opt-in', '/unsubscribe', '/privacy', '/terms', '/sms-terms'];
 
 /** Top bar: one tab per role the account holds (multi-role accounts switch views here), live status, alerts, profile, and the avatar that opens the Digital ID Pass. */
 export function AppShell({ children }: { children: ReactNode }) {
@@ -28,7 +32,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const live = useRealtimeConnected();
 
   useEffect(() => {
-    if (status === 'signed_out' && !PUBLIC.includes(path)) router.replace('/sign-in');
+    if (OPEN.includes(path)) return;
+    if (status === 'signed_out' && !PUBLIC.includes(path)) router.replace(Platform.OS === 'web' && path === '/' ? '/welcome' : '/sign-in');
     if (status === 'signed_in' && PUBLIC.includes(path)) router.replace('/');
   }, [status, path]);
 
@@ -89,6 +94,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </View>
       </View>
       <View style={{ flex: 1 }}>{children}</View>
+      {Platform.OS === 'web' ? <LegalFooter /> : null}
     </View>
   );
 }

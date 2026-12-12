@@ -2,6 +2,7 @@
 import { asService, many, one, type Db } from '../db';
 import { outboundChannels, type NotifyPrefs } from '@/domain/preferences';
 import { sendPush, sendSms } from '../providers/messaging';
+import { transactionalSmsAllowed } from './marketing';
 
 const URGENT = new Set(['order_ready', 'shift_posted', 'cold_chain_alert', 'clock_event', 'driver_eta', 'order_claimed', 'new_order', 'substitution', 'safety_sos', 'redispatch', 'prep_delay', 'shift_urgent', 'selfie_required', 'compliance_expiring', 'compliance_revoked']);
 
@@ -30,6 +31,8 @@ function queueOutbound(notificationId: string, userId: string, kind: string, sms
           to_char(quiet_hours_start, 'HH24:MI') as quiet_hours_start, to_char(quiet_hours_end, 'HH24:MI') as quiet_hours_end from user_preferences where user_id = $1`, [userId]),
       }));
       const ch = outboundChannels(kind, info.prefs ?? null, new Date(), info.user?.timezone ?? 'America/New_York');
+      // Someone who texted STOP or switched off order texts gets no SMS at all (safety SOS included: carriers block it anyway).
+      if (ch.sms && !(await asService((c) => transactionalSmsAllowed(c, userId, info.user?.phone)))) ch.sms = false;
       const [smsStatus, pushStatus] = await Promise.all([
         ch.sms ? sendSms(info.user?.phone, `HarvestRun · ${sms}`) : Promise.resolve('skipped' as const),
         ch.push ? sendPush(info.tokens.map((t) => t.token), title, body, data) : Promise.resolve('skipped' as const),
