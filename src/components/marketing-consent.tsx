@@ -284,7 +284,7 @@ export function LegalText({ markdown }: { markdown: string }) {
       {blocks.map((b, i) => {
         const t = b.trim();
         if (!t) return null;
-        const h = /^(#{1,3})\s+(.*)$/s.exec(t);
+        const h = /^(#{1,3}) ([^\n]*)$/.exec(t);
         if (h) return <Text key={i} style={{ fontSize: h[1].length === 1 ? 22 : 18, fontWeight: '800', color: colors.text, marginTop: space.sm }}>{strip(h[2])}</Text>;
         if (t.startsWith('>')) return <View key={i} style={{ borderLeftWidth: 3, borderColor: colors.accent, paddingLeft: space.sm, backgroundColor: colors.accentSoft, borderRadius: radius.sm, padding: space.sm }}><P small>{strip(t.replace(/^>\s?/gm, ''))}</P></View>;
         if (/^[-*]\s/m.test(t)) return <View key={i} style={{ gap: 2 }}>{t.split('\n').map((l, j) => <P key={j}>{/^[-*]\s/.test(l) ? `•  ${strip(l.replace(/^[-*]\s+/, ''))}` : strip(l)}</P>)}</View>;
@@ -293,7 +293,7 @@ export function LegalText({ markdown }: { markdown: string }) {
     </View>
   );
 }
-const strip = (s: string) => s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/\[(.+?)\]\((.+?)\)/g, '$1 ($2)');
+const strip = (s: string) => s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)');
 
 /** Shared layout for the public pages: readable width plus a way back. */
 export function PublicPage({ title, children }: { title: string; children: ReactNode }) {

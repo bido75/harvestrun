@@ -8,12 +8,15 @@ const same = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
+/** Case-sensitive, code-unit order (Twilio's "Unix-style" sort). */
+const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * Twilio: base64(HMAC-SHA1(authToken, url + each POST param name+value sorted by name)).
  * `url` must be the exact public URL Twilio called (build it from PUBLIC_APP_URL, never from Host).
  */
 export function twilioSignature(authToken: string, url: string, params: Record<string, string>) {
-  const data = url + Object.keys(params).sort().map((k) => k + params[k]).join('');
+  const data = url + Object.keys(params).sort(byCodeUnit).map((k) => k + params[k]).join('');
   return createHmac('sha1', authToken).update(Buffer.from(data, 'utf8')).digest('base64');
 }
 

@@ -14,9 +14,8 @@ import * as smsRoute from '@/app/api/webhooks/twilio/sms+api';
 import { CONSENT_VERSION } from '@/domain/marketing';
 import { asService } from '@/server/db';
 import { env } from '@/server/env';
-import { mintUnsubscribeToken } from '@/server/webhook-signatures';
+import { mintUnsubscribeToken, twilioSignature } from '@/server/webhook-signatures';
 import { transactionalSmsAllowed } from '@/server/services/marketing';
-import { twilioSignature } from '@/server/webhook-signatures';
 import { call, enableTwoStep, PASSWORD, resetTwoStep, sql } from './helpers';
 
 const TWILIO_TOKEN = 'test-twilio-auth-token-0123456789';
@@ -86,7 +85,7 @@ describe('lead capture form', () => {
     expect(k.sms_marketing).toBe('never');
     expect(k.email_marketing).toBe('never');
     expect(k.sms_transactional).toBe('never');
-    expect(k.interests.sort()).toEqual(['eggs_dairy', 'produce']);
+    expect([...k.interests].sort((a: string, b: string) => a.localeCompare(b))).toEqual(['eggs_dairy', 'produce']);
     expect(await events(k.id)).toHaveLength(0);
   });
 
@@ -147,7 +146,7 @@ describe('signup', () => {
     const k = await contactBy('user_id', u.id);
     expect(k).toMatchObject({ sms_transactional: 'opted_in', sms_marketing: 'never', email_marketing: 'opted_in', phone_e164: p, source: 'signup' });
     const ev = await events(k.id);
-    expect(ev.map((e) => `${e.channel}:${e.method}`).sort()).toEqual(['email_marketing:signup', 'sms_transactional:signup']);
+    expect(ev.map((e) => `${e.channel}:${e.method}`).sort((a, b) => a.localeCompare(b))).toEqual(['email_marketing:signup', 'sms_transactional:signup']);
   });
 
   it('signed-in users change consent at checkout and in their profile', async () => {
