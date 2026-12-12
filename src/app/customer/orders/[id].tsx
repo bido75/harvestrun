@@ -7,6 +7,7 @@ import { CutSheetSummary } from '@/components/livestock';
 import { StatusTracker } from '@/components/status-tracker';
 import { FULFILLMENT_LABEL } from '@/domain/livestock';
 import { Badge, Button, Card, Chip, Columns, Divider, Field, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen } from '@/components/ui';
+import { MarketingOptInCard } from '@/components/marketing-consent';
 import { api, ApiError } from '@/lib/api';
 import { ago, MODE_LABEL, money } from '@/lib/format';
 import { useAction, useNow } from '@/lib/hooks';
@@ -148,6 +149,9 @@ export default function OrderDetail() {
         )
       ) : null}
       {!['cancelled'].includes(o.status) ? <ChatPanel orderId={o.id} title={o.driver_id ? 'Message the farm or driver' : 'Message the farm'} /> : null}
+      {o.status === 'delivered' ? (
+        <MarketingOptInCard source="order_delivered" title="Want first pick of next week's harvest?" onlyMarketing dismissKey="hr-optin-delivered-dismissed" />
+      ) : null}
       {['delivered', 'refunded', 'disputed'].includes(o.status) ? (
         <RateCard orderId={o.id} targets={o.driver_id ? ['farm', 'worker'] : ['farm']} existing={o.my_reviews ?? []} />
       ) : null}

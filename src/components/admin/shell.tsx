@@ -25,6 +25,7 @@ const SECTIONS: { href: string; label: string; perm: AdminPermission }[] = [
   { href: '/admin/finance', label: 'Finance', perm: 'finance.view' },
   { href: '/admin/audit', label: 'Audit log', perm: 'audit.view' },
   { href: '/admin/users', label: 'Users', perm: 'users.view' },
+  { href: '/admin/marketing', label: 'Marketing', perm: 'marketing.read' },
   { href: '/admin/team', label: 'Team', perm: 'team.manage' },
   { href: '/admin/ai', label: 'AI', perm: 'console.view' },
 ];

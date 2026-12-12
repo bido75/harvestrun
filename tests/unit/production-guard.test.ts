@@ -10,9 +10,15 @@ const ready = () => ({
   S3_BUCKET: 'harvestrun-uploads',
   S3_ACCESS_KEY_ID: 'AKIAEXAMPLEKEY',
   S3_SECRET_ACCESS_KEY: 'abc123secret',
+  PUBLIC_APP_URL: 'https://app.harvestrun.example',
 });
 
 describe('production startup guard', () => {
+  it('needs the live https PUBLIC_APP_URL (text links and Twilio signatures depend on it)', () => {
+    expect(productionConfigProblems({ ...ready(), PUBLIC_APP_URL: undefined })[0]).toMatch(/PUBLIC_APP_URL is not set/);
+    expect(productionConfigProblems({ ...ready(), PUBLIC_APP_URL: 'http://localhost:8081' })[0]).toMatch(/live https/);
+  });
+
   it('passes a fully configured production environment', () => {
     expect(productionConfigProblems(ready())).toEqual([]);
     expect(() => assertProductionConfig(ready())).not.toThrow();
@@ -63,7 +69,7 @@ describe('production startup guard', () => {
       err = x;
     }
     expect(err).toBeInstanceOf(ProductionConfigError);
-    expect((err as ProductionConfigError).problems).toHaveLength(4);
+    expect((err as ProductionConfigError).problems).toHaveLength(5);
     expect((err as Error).message).not.toContain('too-short-secret-value');
   });
 

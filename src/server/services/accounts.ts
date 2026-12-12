@@ -7,30 +7,45 @@ import { audit } from '../http';
 import { sendEmail, sendSms } from '../providers/messaging';
 import * as pay from '../providers/payments';
 import { passSummary } from './id-pass';
+import { normalizeUsPhone, type ConsentChannel } from '@/domain/marketing';
 import { mfaTicket } from './mfa';
+import { afterSignup, applyForUser } from './marketing';
 import { agreementsIn, evaluateIn, tierSummaryIn } from './worker-gates';
 
 const SELF_SERVE_ROLES: UserRole[] = ['customer', 'farmer', 'gig_worker'];
 
-export async function signUp(input: { email: string; password: string; full_name: string; phone?: string; roles: UserRole[] }, meta: { ip: string; userAgent?: string; deviceId?: string }) {
+export async function signUp(input: {
+  email: string; password: string; full_name: string; phone?: string; roles: UserRole[];
+  consents?: Partial<Record<ConsentChannel, boolean>>; consent_version?: string; page_url?: string | null;
+}, meta: { ip: string; userAgent?: string; deviceId?: string }) {
   const weak = validatePasswordStrength(input.password);
   if (weak) throw invalid(weak);
   const roles = input.roles.filter((r) => SELF_SERVE_ROLES.includes(r));
   if (!roles.length) throw invalid('Choose at least one role');
   const hash = await hashPassword(input.password);
-  return asService(async (c) => {
+  // US numbers are stored in E.164 so texts, STOP replies and consent records all match the same number.
+  const phone = input.phone ? normalizeUsPhone(input.phone) ?? input.phone : null;
+  const wantsAny = !!input.consents && Object.values(input.consents).some(Boolean);
+  if (wantsAny && !input.consent_version) throw invalid('Reload the page and try again');
+  const out = await asService(async (c) => {
     const exists = await one(c, 'select 1 from users where lower(email) = lower($1)', [input.email]);
     if (exists) throw conflict('An account with that email already exists. Sign in instead.');
     const u = await one<{ id: string }>(c, 'insert into users (email, full_name, phone, password_hash) values ($1, $2, $3, $4) returning id', [
-      input.email.trim(), input.full_name.trim(), input.phone ?? null, hash,
+      input.email.trim(), input.full_name.trim(), phone, hash,
     ]);
     for (const r of roles) await c.query('insert into user_roles (user_id, role) values ($1, $2)', [u!.id, r]);
     await audit(c, u!.id, 'user.sign_up', 'user', u!.id, { roles }, meta.ip);
+    // Optional, separate consent boxes on the signup form. Stored in the same transaction as the account.
+    const marketing = wantsAny
+      ? await applyForUser(c, u!.id, { consents: input.consents!, consent_version: input.consent_version!, source: 'signup', page_url: input.page_url }, meta)
+      : null;
     const code = await issueCode(c, { email: input.email }, 'verify_email');
     const delivered = await deliverCode(input.email, null, 'verify_email', code);
     const tokens = await createSession(c, u!.id, meta);
-    return { ...tokens, dev_code: env.devAuthCodes && delivered !== 'sent' ? code : undefined };
+    return { tokens: { ...tokens, dev_code: env.devAuthCodes && delivered !== 'sent' ? code : undefined }, marketing };
   });
+  afterSignup(out.marketing?.contactId ?? null, out.marketing?.newly ?? []);
+  return out.tokens;
 }
 
 export async function signIn(email: string, password: string, meta: { ip: string; userAgent?: string; deviceId?: string }) {

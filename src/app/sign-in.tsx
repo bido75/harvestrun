@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { View } from 'react-native';
+import { ConsentCheckboxes, currentPageUrl, InlineLink, useProgram, type Consents } from '@/components/marketing-consent';
 import { PhoneBackupSignIn } from '@/components/phone-backup';
 import { Badge, Button, Card, Chip, Field, H1, H3, Notice, P, Row, Screen, Segmented } from '@/components/ui';
 import { api } from '@/lib/api';
@@ -22,6 +23,9 @@ export default function SignIn() {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [roles, setRoles] = useState<Role[]>(['customer']);
+  // Optional, separate and unchecked: creating an account never depends on these.
+  const [consents, setConsents] = useState<Consents>({});
+  const { data: program } = useProgram();
   const [code, setCode] = useState('');
   const [mfaTicket, setMfaTicket] = useState<string | null>(null);
   const [codeSent, setCodeSent] = useState(false);
@@ -53,10 +57,16 @@ export default function SignIn() {
             {mode === 'signup' ? (
               <>
                 <Field label="Full name" value={name} onChangeText={setName} autoComplete="name" />
-                <Field label="Mobile (for delivery texts)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" />
+                <Field label="Mobile number (optional)" value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" />
                 <H3>I want to…</H3>
                 <Row wrap>{ROLES.map((r) => <Chip key={r.value} label={r.label} on={roles.includes(r.value)} onPress={() => setRoles((x) => (x.includes(r.value) ? x.filter((y) => y !== r.value) : [...x, r.value]))} />)}</Row>
                 <P small muted>You can add more roles later from the same account.</P>
+                {program ? (
+                  <ConsentCheckboxes program={program}
+                    channels={phone.trim() ? ['sms_transactional', 'sms_marketing', 'email_marketing'] : ['email_marketing']}
+                    value={consents} onChange={setConsents} />
+                ) : null}
+                {!phone.trim() ? <P small muted>Add a mobile number to see text-message options.</P> : null}
               </>
             ) : null}
             {mode === 'password' || mode === 'signup' ? (
@@ -108,13 +118,17 @@ export default function SignIn() {
             ) : null}
             {mode === 'signup' ? (
               <Button title="Create account" busy={busy} disabled={!email || !password || !name || !roles.length} onPress={() => run(async () => {
-                const t = await api.post<Tokens>('/api/auth/signup', { email, password, full_name: name, phone: phone || undefined, roles });
+                // Text boxes only count when a number was given (they are hidden otherwise).
+                const chosen: Consents = phone.trim() ? consents : { email_marketing: consents.email_marketing };
+                const t = await api.post<Tokens>('/api/auth/signup', { email, password, full_name: name, phone: phone || undefined, roles,
+                  consents: chosen, consent_version: program?.version, page_url: currentPageUrl('/sign-in') });
                 if (t.dev_code) setDevCode(t.dev_code);
                 await signIn(t);
               })} />
             ) : null}
           </View>
         </Card>
+        <P small muted>Not ready for an account? <InlineLink href="/subscribe">Get updates</InlineLink> · <InlineLink href="/sms-opt-in">Get texts</InlineLink></P>
         <Card tone="alt">
           <Row wrap><Badge tone="gray">Demo accounts</Badge></Row>
           <P small muted>jordan@ (customer), sam@ and lea@ (farmers), marcus@, ana@ and ray@ (workers; ray@ has a pickup truck for live-animal hauls), admin@ — all at demo.harvestrun.app. Password is the SEED_DEMO_PASSWORD in your .env, or use “Email code”.</P>

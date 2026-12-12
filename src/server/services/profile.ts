@@ -11,6 +11,7 @@ import { sendEmail } from '../providers/messaging';
 import * as pay from '../providers/payments';
 import { me } from './accounts';
 import { myScanHistory } from './id-pass';
+import { forgetUser } from './marketing';
 import { notifyMany } from './notify';
 import { listAddresses, savePaymentMethod } from './onboarding';
 import { userHasLitigationHold } from './retention';
@@ -354,6 +355,8 @@ export async function deactivateAccount(userId: string, p: { password?: string; 
   const blockers = await asService((c) => deactivationBlockers(c, userId));
   if (blockers.length) throw new HttpError(409, `Finish these first: ${blockers.join('; ')}`, 'conflict', { blockers });
   await asService(async (c) => {
+    // Marketing first, while the email and phone are still known: everything off, suppressions kept, lead scrubbed.
+    await forgetUser(c, userId);
     await c.query(
       `update users set email = 'deleted+' || id || '@deleted.harvestrun.invalid', pending_email = null, phone = null, phone_verified_at = null, phone_verified_via = null,
               full_name = 'Deleted user', password_hash = null, avatar_upload_id = null, pending_avatar_upload_id = null,

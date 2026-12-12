@@ -20,13 +20,14 @@ export type AdminPermission =
   | 'disputes.view' | 'disputes.resolve' | 'refunds.issue' | 'payouts.hold' | 'strikes.manage'
   | 'finance.view' | 'finance.commission'
   | 'users.view' | 'users.suspend'
-  | 'audit.view' | 'team.manage';
+  | 'audit.view' | 'team.manage'
+  | 'marketing.read' | 'marketing.manage' | 'marketing.export';
 
 const ALL: AdminPermission[] = [
   'console.view', 'farms.review', 'farms.capabilities', 'farms.suspend', 'workers.screen', 'workers.fcra', 'workers.gear',
   'compliance.run_watchdog', 'compliance.legal', 'dispatch.view', 'dispatch.override', 'safety.respond', 'disputes.view', 'disputes.resolve',
   'refunds.issue', 'payouts.hold', 'strikes.manage', 'finance.view', 'finance.commission', 'users.view', 'users.suspend',
-  'audit.view', 'team.manage',
+  'audit.view', 'team.manage', 'marketing.read', 'marketing.manage', 'marketing.export',
 ];
 
 export const ROLE_PERMISSIONS: Record<AdminSubRole, ReadonlySet<AdminPermission>> = {
@@ -34,6 +35,7 @@ export const ROLE_PERMISSIONS: Record<AdminSubRole, ReadonlySet<AdminPermission>
   compliance_officer: new Set<AdminPermission>([
     'console.view', 'farms.review', 'farms.capabilities', 'farms.suspend', 'workers.screen', 'workers.fcra', 'workers.gear',
     'compliance.run_watchdog', 'compliance.legal', 'users.view', 'audit.view', 'safety.respond',
+    'marketing.read', 'marketing.manage', 'marketing.export',
   ]),
   dispatch_ops: new Set<AdminPermission>([
     'console.view', 'dispatch.view', 'dispatch.override', 'safety.respond', 'strikes.manage', 'users.view', 'disputes.view',
@@ -41,12 +43,15 @@ export const ROLE_PERMISSIONS: Record<AdminSubRole, ReadonlySet<AdminPermission>
   support_agent: new Set<AdminPermission>([
     'console.view', 'disputes.view', 'disputes.resolve', 'refunds.issue', 'payouts.hold', 'strikes.manage', 'users.view',
     'dispatch.view', 'finance.view', 'safety.respond',
+    // Support takes "stop emailing me" calls, so it can see consent history and opt people out (not export).
+    'marketing.read', 'marketing.manage',
   ]),
 };
 
 /** Actions that need a fresh re-authentication on this session (money, legal notices, access, bulk changes). */
 export const STEP_UP_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPermission>([
   'workers.fcra', 'refunds.issue', 'payouts.hold', 'finance.commission', 'users.suspend', 'team.manage', 'farms.suspend', 'compliance.legal',
+  'marketing.export',
 ]);
 export const STEP_UP_TTL_MINUTES = 10;
 

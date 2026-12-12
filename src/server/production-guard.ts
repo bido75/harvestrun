@@ -55,6 +55,11 @@ export function productionConfigProblems(e: Env = process.env): string[] {
   const missingS3 = ['S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY'].filter((k) => !read(e, k));
   if (missingS3.length) problems.push(`${missingS3.join(', ')} not set, so uploads would be stored on local disk`);
 
+  // Links in texts and emails, the unsubscribe links and the Twilio webhook signature check all use this URL.
+  const publicUrl = read(e, 'PUBLIC_APP_URL');
+  if (!publicUrl) problems.push('PUBLIC_APP_URL is not set, so text and email links and Twilio webhook signatures would use localhost');
+  else if (!/^https:\/\//.test(publicUrl) || /localhost|127\.0\.0\.1/.test(publicUrl)) problems.push('PUBLIC_APP_URL must be the live https:// address of the app');
+
   return problems;
 }
 

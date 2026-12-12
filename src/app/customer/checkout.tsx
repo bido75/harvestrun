@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { DeliveryOptions } from '@/components/delivery-options';
 import { CutSheetSummary } from '@/components/livestock';
+import { MarketingOptInCard } from '@/components/marketing-consent';
 import { Badge, Button, Card, Chip, Columns, Divider, Field, H1, H3, Loading, MoneyRow, Notice, P, Row, Screen } from '@/components/ui';
 import { FULFILLMENT_LABEL } from '@/domain/livestock';
 import { TIP_CHOICES } from '@/domain/preferences';
@@ -136,6 +137,8 @@ export default function Checkout() {
             {quote.distance_source === 'estimate' ? <Badge tone="gray">Distance estimated</Badge> : <Badge tone="gray">Road miles</Badge>}
           </Row>
           {me?.onboarding.customer?.payment_method_label ? <P small muted>Paying with {me.onboarding.customer.payment_method_label}</P> : null}
+          {/* Optional and saved separately: placing the order never depends on these boxes. */}
+          <MarketingOptInCard source="checkout" title="Get texts & deals (optional)" />
           {error ? <Notice>{error}</Notice> : null}
           <Button title={`Place order · hold ${money(quote.authorized_amount_cents)}`} busy={busy} onPress={place} />
         </View>

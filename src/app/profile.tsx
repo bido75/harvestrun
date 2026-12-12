@@ -5,6 +5,7 @@ import { PhoneVerify } from '@/components/compliance';
 import { Avatar, IdPassModal } from '@/components/id-pass';
 import { TwoStepCard } from '@/components/two-step';
 import { Badge, Button, Card, Chip, Columns, Divider, Empty, Field, H1, H3, Loading, Notice, P, Row, Screen, Segmented, ToggleRow } from '@/components/ui';
+import { MarketingPrefsCard } from '@/components/marketing-consent';
 import { RADIUS_CHOICES, TIP_CHOICES, type GigTypes } from '@/domain/preferences';
 import { api } from '@/lib/api';
 import { pickPortrait } from '@/lib/device';
@@ -260,6 +261,7 @@ function PreferencesTab({ p, onDone }: { p: Profile; onDone: () => Promise<void>
   return (
     <Columns
       left={(
+        <>
         <Card>
           <H3>Notifications</H3>
           <P small muted>Everything always lands in your in-app alerts. These switches control texts and push. Safety alerts (SOS) always go through.</P>
@@ -276,6 +278,8 @@ function PreferencesTab({ p, onDone }: { p: Profile; onDone: () => Promise<void>
           <Button title="Save preferences" busy={busy === 'prefs'} onPress={save} />
           {error ? <Notice>{error}</Notice> : null}
         </Card>
+        <MarketingPrefsCard />
+        </>
       )}
       right={(
         <>

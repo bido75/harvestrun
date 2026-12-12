@@ -11,8 +11,36 @@ export const zE164 = z.string().trim().regex(/^\+[1-9][0-9]{7,14}$/, 'Use intern
 const text = (max: number) => z.string().trim().min(1).max(max);
 const optText = (max: number) => z.string().trim().max(max).nullish();
 
+/** Marketing consent choices sent with a form. Only `true` opts in; an unchecked box is simply left out. */
+export const zConsents = z.object({
+  sms_transactional: z.boolean().optional(),
+  sms_marketing: z.boolean().optional(),
+  email_marketing: z.boolean().optional(),
+});
+const zPageUrl = z.string().trim().max(2000).nullish();
+const zConsentVersion = z.string().trim().min(1).max(40);
+
+export const marketing = {
+  subscribe: z.object({
+    first_name: text(80), last_name: optText(80), email: zEmail.nullish().or(z.literal('').transform(() => null)), phone: z.string().trim().max(30).nullish(),
+    zip: z.string().trim().regex(/^[0-9]{5}$/, 'Enter a 5-digit ZIP code'),
+    interested_as: z.array(z.enum(['customer', 'farmer', 'gig_worker'])).max(3).optional(),
+    interests: z.array(z.enum(['produce', 'fruit_u_pick', 'eggs_dairy', 'meat_butchered', 'live_animals', 'bulk_orders'])).max(6).optional(),
+    source: z.enum(['sms_opt_in_page', 'landing', 'subscribe_page', 'signup', 'checkout', 'order_delivered', 'profile', 'sms_keyword', 'admin_import']),
+    page_url: zPageUrl, utm: z.record(z.string().regex(/^utm_[a-z]{2,10}$/), z.string().max(200)).optional(), timezone: z.string().max(64).nullish(),
+    consents: zConsents, consent_version: zConsentVersion,
+    website: z.string().max(200).nullish(),
+  }),
+  me: z.object({ consents: zConsents, consent_version: zConsentVersion, source: z.enum(['checkout', 'order_delivered', 'profile']), page_url: zPageUrl }),
+  unsubscribe: z.object({
+    email: zEmail.nullish().or(z.literal('').transform(() => null)), phone: z.string().trim().max(30).nullish(), channels: z.array(z.enum(['sms', 'email'])).max(2).optional(),
+    token: z.string().trim().max(1000).nullish(), website: z.string().max(200).nullish(),
+  }),
+};
+
 export const auth = {
-  signup: z.object({ email: zEmail, password: z.string().min(1).max(200), full_name: text(120), phone: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/).optional(), roles: z.array(zRole).min(1) }),
+  signup: z.object({ email: zEmail, password: z.string().min(1).max(200), full_name: text(120), phone: z.string().trim().regex(/^\+?[0-9 ()-]{7,20}$/).optional(), roles: z.array(zRole).min(1),
+    consents: zConsents.optional(), consent_version: zConsentVersion.optional(), page_url: zPageUrl }),
   login: z.object({ email: zEmail, password: z.string().min(1).max(200) }),
   requestCode: z.object({ email: zEmail, purpose: z.enum(['login', 'reset_password', 'verify_email']) }),
   verifyCode: z.object({ email: zEmail, code: z.string().regex(/^\d{6}$/), purpose: z.enum(['login', 'verify_email']) }),

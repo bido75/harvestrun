@@ -14,6 +14,7 @@ With `NODE_ENV=production` the API refuses to start while any of these is true
 | `CRON_SECRET` | missing, under 32 characters, a placeholder, low variety, or equal to `AUTH_SECRET` | Without it the cron endpoints answer 503; a guessable one lets anyone trigger them |
 | `STRIPE_SECRET_KEY` | missing (internal ledger mode) or not a live key (`sk_live_…` / `rk_live_…`) | Ledger and test mode take no real money |
 | `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | any of them missing (local-disk mode) | Container disks are wiped on redeploy, losing photos and documents |
+| `PUBLIC_APP_URL` | missing, not `https://`, or localhost | Links in texts and emails, unsubscribe links and the Twilio webhook signature check use it (docs/compliance/SMS_MARKETING.md) |
 
 What happens on a bad config:
 
